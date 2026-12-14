@@ -4,4 +4,7 @@
       <Private>true</Private>
     </Reference>
   </ItemGroup>
+  <ItemGroup Condition="'$(ImplicitUsings)' != 'enable' and '$(ImplicitUsings)' != 'true'">
+    <Using Include="System;System.Collections.Generic;System.IO;System.Linq;System.Threading;System.Threading.Tasks" />
+  </ItemGroup>
 </Project>

@@ -1,3 +1,5 @@
+#nullable enable
+
 using System.Reflection;
 using System.Runtime.Loader;
 using Blitz3DCS.Engine;

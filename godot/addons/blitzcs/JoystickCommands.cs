@@ -1,3 +1,5 @@
+#nullable enable
+
 using BlitzCS.LegacyRuntime;
 using Godot;
 

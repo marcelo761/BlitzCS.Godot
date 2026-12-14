@@ -1,0 +1,4 @@
+<Project>
+  <Import Project="addons/blitzcs/BlitzCS.props"
+          Condition="Exists('$(MSBuildThisFileDirectory)addons/blitzcs/lib/BlitzCS.Compiler.dll')" />
+</Project>

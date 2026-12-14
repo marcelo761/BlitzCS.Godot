@@ -7,6 +7,10 @@ namespace BlitzCS.GodotHost;
 public partial class BlitzPlugin : EditorPlugin
 {
     private const string Menu = "Import Blitz3D Project…";
+    private const string RunMenu = "Run Blitz3D Project";
+    private const string BakeMenu = "Bake Blitz3D Project for Export…";
+    private const string Scene = "res://addons/blitzcs/BlitzGame.tscn";
+    private FileDialog output = null!;
     private FileDialog dialog = null!;
     private AcceptDialog message = null!;
 
@@ -19,11 +23,21 @@ public partial class BlitzPlugin : EditorPlugin
             FileMode = FileDialog.FileModeEnum.OpenFile,
             Filters = ["*.bb,*.BB ; BlitzBasic source"]
         };
+        output = new FileDialog
+        {
+            Title = "Choose the export's BlitzData directory",
+            Access = FileDialog.AccessEnum.Filesystem,
+            FileMode = FileDialog.FileModeEnum.OpenDir
+        };
+        AddChild(output);
+        output.DirSelected += BakeSelected;
         message = new AcceptDialog { Title = "BlitzCS" };
         AddChild(dialog);
         AddChild(message);
         dialog.FileSelected += SelectSource;
         AddToolMenuItem(Menu, Callable.From(() => dialog.PopupCenteredRatio(0.7f)));
+        AddToolMenuItem(RunMenu, Callable.From(() => EditorInterface.Singleton.PlayCustomScene(Scene)));
+        AddToolMenuItem(BakeMenu, Callable.From(ChooseExportFolder));
         GD.Print("BlitzCS editor plugin ready");
     }
 
@@ -32,7 +46,29 @@ public partial class BlitzPlugin : EditorPlugin
         try
         {
             BlitzGame.Import(path);
-            message.DialogText = $"Ready to run {path}\nPress F5. Only run trusted projects, which may contain embedded C#.";
+            message.DialogText = $"Imported {path}\nRun it using Project → Tools → {RunMenu}. Only run trusted projects, which may contain embedded C#.";
+        }
+        catch (Exception error) { message.DialogText = error.Message; GD.PushError(error.Message); }
+        message.PopupCentered();
+    }
+
+    private void ChooseExportFolder()
+    {
+        if (BlitzGame.Selected().Length > 0)
+        {
+            output.PopupCenteredRatio(0.7f);
+            return;
+        }
+        message.DialogText = "Import a Blitz3D project before baking.";
+        message.PopupCentered();
+    }
+
+    private void BakeSelected(string directory)
+    {
+        try
+        {
+            BlitzGame.Bake(BlitzGame.Resolve(BlitzGame.Selected()), BlitzGame.Resolve(directory));
+            message.DialogText = $"Created game.blitz in {directory}. Put this directory beside the exported executable as BlitzData.";
         }
         catch (Exception error) { message.DialogText = error.Message; GD.PushError(error.Message); }
         message.PopupCentered();
@@ -41,6 +77,10 @@ public partial class BlitzPlugin : EditorPlugin
     public override void _ExitTree()
     {
         RemoveToolMenuItem(Menu);
+        RemoveToolMenuItem(RunMenu);
+        RemoveToolMenuItem(BakeMenu);
+        output.DirSelected -= BakeSelected;
+        output.QueueFree();
         dialog.FileSelected -= SelectSource;
         dialog.QueueFree();
         message.QueueFree();

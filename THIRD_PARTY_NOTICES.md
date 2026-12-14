@@ -2,7 +2,7 @@
 
 ## Packaged with the add-on
 
-`scripts/build.sh` copies these managed libraries into `addons/blitzcs/lib`:
+`scripts/build.py` copies these managed libraries into `addons/blitzcs/lib`:
 
 | Component | License / attribution |
 | --- | --- |

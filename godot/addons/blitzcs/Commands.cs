@@ -1,3 +1,5 @@
+#nullable enable
+
 using System.Diagnostics;
 using System.Globalization;
 using Blitz3DCS.Runtime;
@@ -107,7 +109,7 @@ public static partial class Commands
         double gdRes = Performance.GetMonitor(Performance.Monitor.ObjectResourceCount);
         double gdOrphans = Performance.GetMonitor(Performance.Monitor.ObjectOrphanNodeCount);
         GD.Print(string.Create(CultureInfo.InvariantCulture,
-            $"[BLITZ_MEMDIAG] label={label} flip={Game.Flips} has3D={LastPresentedHas3D} rssMiB={rssBefore / 1024.0:F0}->{rssAfter / 1024.0:F0} anonMiB={anonBefore / 1024.0:F0}->{anonAfter / 1024.0:F0} gcMiB={gcBefore}->{gcAfter} nodes={Nodes.Count} meshes={Meshes.Count} surfs={DynamicSurfaces.Count} tex={Textures.Count} brushes={Brushes.Count} bufs={bufCount}({bufBytes / (1024 * 1024)}MiB) imgs={imgCount} imageMiB={imageBytes / (1024 * 1024)} freeQ={pendFree}/{actFree}/{transPend}/{transAct} players={Players.Count} gdObj={gdObjs:F0} gdNode={gdNodes:F0} gdRes={gdRes:F0} gdOrphan={gdOrphans:F0}"));
+            $"[BLITZ_MEMDIAG] label={label} flip={Game.Flips} has3D={LastPresentedHas3D} rssMiB={rssBefore / 1024.0:F0}->{rssAfter / 1024.0:F0} {(OperatingSystem.IsLinux() ? "anonMiB" : "privateMiB")}={anonBefore / 1024.0:F0}->{anonAfter / 1024.0:F0} gcMiB={gcBefore}->{gcAfter} nodes={Nodes.Count} meshes={Meshes.Count} surfs={DynamicSurfaces.Count} tex={Textures.Count} brushes={Brushes.Count} bufs={bufCount}({bufBytes / (1024 * 1024)}MiB) imgs={imgCount} imageMiB={imageBytes / (1024 * 1024)} freeQ={pendFree}/{actFree}/{transPend}/{transAct} players={Players.Count} gdObj={gdObjs:F0} gdNode={gdNodes:F0} gdRes={gdRes:F0} gdOrphan={gdOrphans:F0}"));
     }
 
     private static void ProfileRecordFlipMain(double presMs)
@@ -128,7 +130,7 @@ public static partial class Commands
             long anonKib = ReadProcStatusKib("RssAnon:");
             long gcMb = GC.GetTotalMemory(false) / (1024 * 1024);
             GD.Print(string.Create(CultureInfo.InvariantCulture,
-                $"[BLITZ_PROF] flip={g.Flips} has3D={LastPresentedHas3D} fps={fps:F1} vsync={DisplayServer.WindowGetVsyncMode()} flipMs={avgFlip:F1} ticks={g.ProfTicks / (double)n:F1} inv={g.ProfInvokes / (double)n:F0} yIdle={g.ProfYieldIdle / (double)n:F1} yBud={g.ProfYieldBudget / (double)n:F1} pumpMs={g.ProfPumpMainMs / n:F1} waitMs={g.ProfWorkerWaitMs / n:F1} rwMs={g.ProfRenderWorldMs / n:F1} (mesh={g.ProfSyncMeshMs / n:F1} sync={g.ProfNodeSyncMs / n:F1} ortho={g.ProfOrthoMs / n:F1} animUploads={g.ProfAnimationUploads / (double)n:F1} dirtyM={g.ProfDirtyMeshes / (double)n:F1}) crMs={g.ProfCopyRectMs / n:F1} (fd={g.ProfForceDrawMs / n:F1} rb={g.ProfReadbackMs / n:F1} n={g.ProfCopyRectCount / (double)n:F1}) uwMs={g.ProfUpdateWorldMs / n:F1} (skin={g.ProfSkinRefreshes / (double)n:F1}) presMs={g.ProfPresentMs / n:F1} rssMiB={rssKib / 1024.0:F0} anonMiB={anonKib / 1024.0:F0} gcMiB={gcMb} gc012={GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)} top=[{string.Join(", ", g.ProfActions.OrderByDescending(k => k.Value.Ms).Take(8).Select(k => $"{k.Key.Replace(">b__", ":").TrimStart('<')}:{k.Value.Count / (double)n:F0}x/{k.Value.Ms / n:F1}"))}]"));
+                $"[BLITZ_PROF] flip={g.Flips} has3D={LastPresentedHas3D} fps={fps:F1} vsync={DisplayServer.WindowGetVsyncMode()} flipMs={avgFlip:F1} ticks={g.ProfTicks / (double)n:F1} inv={g.ProfInvokes / (double)n:F0} yIdle={g.ProfYieldIdle / (double)n:F1} yBud={g.ProfYieldBudget / (double)n:F1} pumpMs={g.ProfPumpMainMs / n:F1} waitMs={g.ProfWorkerWaitMs / n:F1} rwMs={g.ProfRenderWorldMs / n:F1} (mesh={g.ProfSyncMeshMs / n:F1} sync={g.ProfNodeSyncMs / n:F1} ortho={g.ProfOrthoMs / n:F1} animUploads={g.ProfAnimationUploads / (double)n:F1} dirtyM={g.ProfDirtyMeshes / (double)n:F1}) crMs={g.ProfCopyRectMs / n:F1} (fd={g.ProfForceDrawMs / n:F1} rb={g.ProfReadbackMs / n:F1} n={g.ProfCopyRectCount / (double)n:F1}) uwMs={g.ProfUpdateWorldMs / n:F1} (skin={g.ProfSkinRefreshes / (double)n:F1}) presMs={g.ProfPresentMs / n:F1} rssMiB={rssKib / 1024.0:F0} {(OperatingSystem.IsLinux() ? "anonMiB" : "privateMiB")}={anonKib / 1024.0:F0} gcMiB={gcMb} gc012={GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)} top=[{string.Join(", ", g.ProfActions.OrderByDescending(k => k.Value.Ms).Take(8).Select(k => $"{k.Key.Replace(">b__", ":").TrimStart('<')}:{k.Value.Count / (double)n:F0}x/{k.Value.Ms / n:F1}"))}]"));
             g.ProfActions.Clear();
             g.ProfFlipSumMs = 0; g.ProfFlipWindowCount = 0;
             g.ProfTicks = 0; g.ProfInvokes = 0; g.ProfYieldIdle = 0; g.ProfYieldBudget = 0;
@@ -140,6 +142,11 @@ public static partial class Commands
 
     private static long ReadProcStatusKib(string prefix)
     {
+        if (!OperatingSystem.IsLinux())
+        {
+            using var process = Process.GetCurrentProcess();
+            return (prefix == "VmRSS:" ? process.WorkingSet64 : process.PrivateMemorySize64) / 1024;
+        }
         try
         {
             foreach (var line in File.ReadLines("/proc/self/status"))

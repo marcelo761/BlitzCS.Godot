@@ -1,3 +1,5 @@
+#nullable enable
+
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -48,7 +50,8 @@ public partial class BlitzGame : Node3D
     internal static string Resolve(string source) =>
         Path.GetFullPath(ProjectSettings.GlobalizePath(source));
 
-    internal static string BuildDirectory => ProjectSettings.GlobalizePath("res://.godot/mono/temp/bin/Debug");
+    internal static string BuildDirectory => Path.GetDirectoryName(typeof(BlitzGame).Assembly.Location)
+        is { Length: > 0 } directory ? directory : ProjectSettings.GlobalizePath("res://.godot/mono/temp/bin/Debug");
     internal const string Config = "res://blitzcs.cfg";
 
     internal static string DefaultSource() => Selected() is { Length: > 0 } source ? source : "res://demo/main.bb";
@@ -67,7 +70,7 @@ public partial class BlitzGame : Node3D
         config.SetValue("game", "source", ProjectSettings.LocalizePath(path));
         var result = config.Save(Config);
         if (result != Error.Ok) throw new IOException($"Cannot save {Config} ({result})");
-        GD.Print($"BlitzCS imported {path} ({files} source files, {bindings} commands). Press F5 to run.");
+        GD.Print($"BlitzCS imported {path} ({files} source files, {bindings} commands). Use Run Blitz3D Project in the editor.");
     }
 
     internal static void Bake(string path, string output)
@@ -118,12 +121,16 @@ public partial class BlitzGame : Node3D
             dumpTriggerPath = Argument("--blitz-dump-trigger=");
             if (Argument("--blitz-dump-frames=") is { } dumpSpec)
             {
-                var parts = dumpSpec.Split(':');
-                if (parts.Length == 3 && int.TryParse(parts[1], out int sTick) && int.TryParse(parts[2], out int eTick))
+                // Split the numeric suffix so an absolute Windows path can contain a drive letter.
+                int end = dumpSpec.LastIndexOf(':');
+                int start = end > 0 ? dumpSpec.LastIndexOf(':', end - 1) : -1;
+                if (start > 0 && int.TryParse(dumpSpec.AsSpan(start + 1, end - start - 1), out int firstTick)
+                    && int.TryParse(dumpSpec.AsSpan(end + 1), out int lastTick)
+                    && firstTick > 0 && lastTick >= firstTick)
                 {
-                    dumpPrefix = parts[0];
-                    dumpStartTick = sTick;
-                    dumpEndTick = Math.Min(eTick, sTick + MaxBufferedDumps - 1);
+                    dumpPrefix = dumpSpec[..start];
+                    dumpStartTick = firstTick;
+                    dumpEndTick = (int)Math.Min(lastTick, (long)firstTick + MaxBufferedDumps - 1);
                 }
             }
             if (Commands.Active != null) throw new InvalidOperationException("Only one BlitzGame can run at a time.");
@@ -187,11 +194,13 @@ public partial class BlitzGame : Node3D
                 return;
             }
             // Format: "phaseName" (updates phase only) OR "phaseName:/path/prefix:count"
-            var parts = spec.Split(':');
-            currentPhase = parts[0];
-            if (parts.Length >= 3 && int.TryParse(parts[2], out int count) && count > 0)
+            int firstColon = spec.IndexOf(':');
+            int lastColon = spec.LastIndexOf(':');
+            currentPhase = firstColon < 0 ? spec : spec[..firstColon];
+            if (firstColon >= 0 && lastColon > firstColon + 1
+                && int.TryParse(spec.AsSpan(lastColon + 1), out int count) && count > 0)
             {
-                activeBurstPrefix = parts[1];
+                activeBurstPrefix = spec[(firstColon + 1)..lastColon];
                 activeBurstRemaining = Math.Min(count, 60);
                 if (TraceFrames)
                     GD.Print($"[BLITZ_PHASE] phase={currentPhase} burst={activeBurstPrefix} count={activeBurstRemaining}");

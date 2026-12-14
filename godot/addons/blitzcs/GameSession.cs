@@ -1,3 +1,5 @@
+#nullable enable
+
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using Blitz3DCS.Engine;

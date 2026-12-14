@@ -1,3 +1,5 @@
+#nullable enable
+
 using System.Runtime.InteropServices;
 using Godot;
 using Vec = System.Numerics.Vector3;
