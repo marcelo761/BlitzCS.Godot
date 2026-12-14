@@ -1,0 +1,197 @@
+using System.Diagnostics;
+using System.Runtime.ExceptionServices;
+using Blitz3DCS.Engine;
+using BlitzCS.LegacyRuntime;
+using Godot;
+
+namespace BlitzCS.GodotHost;
+
+// One producer, one consumer. A command runs synchronously on the main thread.
+// Flip intentionally withholds its reply until the next _Process callback.
+internal sealed class GameSession(BlitzGame host, string source, string directory, bool precompiled) : IDisposable
+{
+    internal readonly BlitzGame Host = host;
+    internal readonly string Source = source;
+    internal readonly string Root = Path.GetDirectoryName(source)!;
+    internal string WorkingDirectory = Path.GetDirectoryName(source)!;
+    private readonly CancellationTokenSource stop = new();
+    private readonly AutoResetEvent reply = new(false);
+    private readonly AutoResetEvent requestReady = new(false);
+    private int pumpWaiting;
+    private Thread? worker;
+    private Action? request;
+    private bool nextFrame;
+    private bool resume;
+    private ExceptionDispatchInfo? failure;
+    internal int Flips, Sources, Bindings;
+    internal int ProfInvokes, ProfTicks, ProfYieldBudget, ProfYieldIdle;
+    internal int ProfDirtyMeshes, ProfSkinRefreshes, ProfCopyRectCount;
+    internal double ProfRenderWorldMs, ProfSyncMeshMs, ProfNodeSyncMs, ProfOrthoMs;
+    internal double ProfCopyRectMs, ProfForceDrawMs, ProfReadbackMs, ProfPresentMs, ProfUpdateWorldMs;
+    internal double ProfPumpMainMs, ProfWorkerWaitMs;
+    internal string? ProfCallName;
+    internal long ProfLastFlipTs;
+    internal double ProfFlipSumMs;
+    internal int ProfFlipWindowCount;
+    private long profStallLastTs;
+    private int profStallLastFlips;
+    private readonly Dictionary<string, (int Count, double Ms)> profStallMethods = [];
+    internal readonly Dictionary<string, (int Count, double Ms)> ProfActions = [];
+    internal Exception? Error;
+    internal volatile bool Done;
+    internal CancellationToken Token => stop.Token;
+
+    internal void Start()
+    {
+        worker = new Thread(Execute) { IsBackground = true, Name = "BlitzCS BASIC" };
+        worker.Start();
+    }
+
+    private void Execute()
+    {
+        try
+        {
+            var bytes = precompiled ? File.ReadAllBytes(Source)
+                : BasicProgram.Compile(Source, directory, out Sources, out Bindings);
+            stop.Token.ThrowIfCancellationRequested();
+            BasicProgram.Execute(bytes, stop.Token);
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        catch (Exception error) { Error = error; }
+        finally { Done = true; }
+    }
+
+    internal void Invoke(Action action, bool yield = false)
+    {
+        if (Thread.CurrentThread != worker)
+            throw new InvalidOperationException("BASIC commands must run on the game thread.");
+        stop.Token.ThrowIfCancellationRequested();
+        ProfInvokes++;
+        nextFrame = yield;
+        failure = null;
+        long waitTs = Stopwatch.GetTimestamp();
+        Volatile.Write(ref request, action);
+        if (Volatile.Read(ref pumpWaiting) != 0)
+            requestReady.Set();
+        reply.WaitOne();
+        ProfWorkerWaitMs += Stopwatch.GetElapsedTime(waitTs).TotalMilliseconds;
+        stop.Token.ThrowIfCancellationRequested();
+        failure?.Throw();
+    }
+
+    internal void Pump()
+    {
+        ProfTicks++;
+        if (resume) { resume = false; reply.Set(); }
+        else if (Volatile.Read(ref request) == null)
+        {
+            if (Done) return;
+            Volatile.Write(ref pumpWaiting, 1);
+            if (Volatile.Read(ref request) == null)
+                requestReady.WaitOne(1);
+            Volatile.Write(ref pumpWaiting, 0);
+            if (Volatile.Read(ref request) == null) return;
+        }
+        // Bound the main thread work even for a game that never calls Flip.
+        long start = Stopwatch.GetTimestamp();
+        const double pumpBudgetMs = 14.0;
+        do
+        {
+            if (Volatile.Read(ref request) == null)
+            {
+                if (Done) return;
+                long waitStart = Stopwatch.GetTimestamp();
+                while (Volatile.Read(ref request) == null)
+                {
+                    if (Done) return;
+                    if (Stopwatch.GetElapsedTime(waitStart).TotalMicroseconds > 150) break;
+                    Thread.Yield();
+                }
+
+                while (Volatile.Read(ref request) == null)
+                {
+                    if (Done) return;
+                    double elapsed = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                    if (elapsed >= pumpBudgetMs)
+                    {
+                        ProfYieldIdle++;
+                        ProfPumpMainMs += elapsed;
+                        return;
+                    }
+                    int waitMs = Math.Clamp((int)(pumpBudgetMs - elapsed), 1, 4);
+                    Volatile.Write(ref pumpWaiting, 1);
+                    if (Volatile.Read(ref request) == null)
+                        requestReady.WaitOne(waitMs);
+                    Volatile.Write(ref pumpWaiting, 0);
+                    if (Volatile.Read(ref request) == null && Stopwatch.GetElapsedTime(start).TotalMilliseconds - elapsed >= 3.5)
+                    {
+                        // BASIC is likely in Delay() or long pure-CPU loop; yield cleanly so Godot stays responsive.
+                        ProfYieldIdle++;
+                        ProfPumpMainMs += Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                        return;
+                    }
+                }
+            }
+            var action = Interlocked.Exchange(ref request, null);
+            if (action == null) { ProfPumpMainMs += Stopwatch.GetElapsedTime(start).TotalMilliseconds; return; }
+            long actTs = Host.ProfileFrames ? Stopwatch.GetTimestamp() : 0;
+            try { action(); }
+            catch (Exception error) { failure = ExceptionDispatchInfo.Capture(error); }
+            if (Host.ProfileFrames)
+            {
+                double actMs = Stopwatch.GetElapsedTime(actTs).TotalMilliseconds;
+                string name = action.Method.Name;
+                if (name.StartsWith("<Call>", StringComparison.Ordinal) && ProfCallName != null) name = "C" + ProfCallName;
+                ProfActions[name] = ProfActions.TryGetValue(name, out var pa) ? (pa.Count + 1, pa.Ms + actMs) : (1, actMs);
+                if (profStallMethods.TryGetValue(name, out var prev))
+                    profStallMethods[name] = (prev.Count + 1, prev.Ms + actMs);
+                else
+                    profStallMethods[name] = (1, actMs);
+
+                long nowTs = Stopwatch.GetTimestamp();
+                if (profStallLastTs == 0) { profStallLastTs = nowTs; profStallLastFlips = Flips; }
+                else if (Stopwatch.GetElapsedTime(profStallLastTs, nowTs).TotalSeconds >= 3.0)
+                {
+                    if (Flips == profStallLastFlips && profStallMethods.Count > 0)
+                    {
+                        var top = profStallMethods.OrderByDescending(kv => kv.Value.Ms).Take(5)
+                            .Select(kv => $"{kv.Key}:{kv.Value.Count}x/{kv.Value.Ms:F0}ms");
+                        GD.Print($"[BLITZ_STALL] flip={Flips} top=[{string.Join(", ", top)}]");
+                    }
+                    profStallMethods.Clear();
+                    profStallLastTs = nowTs;
+                    profStallLastFlips = Flips;
+                }
+            }
+            if (nextFrame && failure == null) { resume = true; ProfPumpMainMs += Stopwatch.GetElapsedTime(start).TotalMilliseconds; return; }
+            reply.Set();
+        }
+        while (Stopwatch.GetElapsedTime(start).TotalMilliseconds < pumpBudgetMs);
+        ProfYieldBudget++;
+        ProfPumpMainMs += Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+    }
+
+    internal void Stop()
+    {
+        stop.Cancel();
+        requestReady.Set();
+        reply.Set();
+    }
+
+    public void Dispose()
+    {
+        Stop();
+        if (worker != null && !worker.Join(2000))
+        {
+            GD.PushError("BlitzCS worker did not stop. Restart the game before loading another program.");
+            return;
+        }
+        Commands.Reset();
+        LegacyBanks.CloseBanks();
+        LegacyScene.Current = new SceneGraph();
+        Commands.Active = null;
+        reply.Dispose();
+        requestReady.Dispose();
+        stop.Dispose();
+    }
+}

@@ -1,0 +1,131 @@
+Graphics3D 640, 480, 32, 2
+SetBuffer BackBuffer()
+
+cam = CreateCamera()
+CameraClsColor cam, 60, 120, 200
+CameraRange cam, 0.1, 100
+PositionEntity cam, 0, 0, -4
+
+cube = CreateCube()
+EntityFX cube, 1
+EntityColor cube, 180, 160, 140
+PositionEntity cube, 0, 0, 0
+
+; Isolated orthographic overlay camera (same pattern as multi-pass 2D-over-3D overlays)
+ocam = CreateCamera()
+CameraProjMode ocam, 2
+CameraClsMode ocam, 0, 0
+CameraRange ocam, 0.1, 10
+PositionEntity ocam, 0, 0, 10000
+
+quad = CreateMesh(ocam)
+surf = CreateSurface(quad)
+v0 = AddVertex(surf, -1, 1, 1, 0, 0)
+v1 = AddVertex(surf, 1, 1, 1, 1, 0)
+v2 = AddVertex(surf, 1, -1, 1, 1, 1)
+v3 = AddVertex(surf, -1, -1, 1, 0, 1)
+AddTriangle surf, v0, v1, v2
+AddTriangle surf, v0, v2, v3
+EntityFX quad, 1
+HideEntity quad
+
+; --- Part A: Ortho Multiply & Additive blend over 3D ---
+; Flip 1: Baseline 3D (no overlay)
+CameraProjMode cam, 1
+CameraProjMode ocam, 0
+RenderWorld
+Flip
+
+; Flip 2: Multiply white alpha=1.0 (neutral)
+ShowEntity quad
+EntityBlend quad, 2
+EntityColor quad, 255, 255, 255
+EntityAlpha quad, 1.0
+CameraProjMode cam, 1 : CameraProjMode ocam, 0 : RenderWorld
+CameraProjMode cam, 0 : CameraProjMode ocam, 2 : RenderWorld
+Flip
+
+; Flip 3: Multiply white alpha=0.5 (neutral)
+EntityBlend quad, 2
+EntityColor quad, 255, 255, 255
+EntityAlpha quad, 0.5
+CameraProjMode cam, 1 : CameraProjMode ocam, 0 : RenderWorld
+CameraProjMode cam, 0 : CameraProjMode ocam, 2 : RenderWorld
+Flip
+
+; Flip 4: Multiply 50% gray alpha=1.0 (~50% brightness)
+EntityBlend quad, 2
+EntityColor quad, 128, 128, 128
+EntityAlpha quad, 1.0
+CameraProjMode cam, 1 : CameraProjMode ocam, 0 : RenderWorld
+CameraProjMode cam, 0 : CameraProjMode ocam, 2 : RenderWorld
+Flip
+
+; Flip 5: Multiply black alpha=0.5 (~50% brightness; catches alpha-ignoring Multiply!)
+EntityBlend quad, 2
+EntityColor quad, 0, 0, 0
+EntityAlpha quad, 0.5
+CameraProjMode cam, 1 : CameraProjMode ocam, 0 : RenderWorld
+CameraProjMode cam, 0 : CameraProjMode ocam, 2 : RenderWorld
+Flip
+
+; Flip 6: Additive black alpha=1.0 (neutral)
+EntityBlend quad, 3
+EntityColor quad, 0, 0, 0
+EntityAlpha quad, 1.0
+CameraProjMode cam, 1 : CameraProjMode ocam, 0 : RenderWorld
+CameraProjMode cam, 0 : CameraProjMode ocam, 2 : RenderWorld
+Flip
+
+; Flip 7: Additive red(100,0,0) alpha=0.5 (+50 R only)
+EntityBlend quad, 3
+EntityColor quad, 100, 0, 0
+EntityAlpha quad, 0.5
+CameraProjMode cam, 1 : CameraProjMode ocam, 0 : RenderWorld
+CameraProjMode cam, 0 : CameraProjMode ocam, 2 : RenderWorld
+Flip
+
+; --- Part B: Presentation boundary under mid-frame CopyRect + Delay before HUD & Flip ---
+HideEntity quad
+CameraProjMode ocam, 0
+CameraProjMode cam, 1
+CameraClsColor cam, 40, 80, 160
+EntityColor cube, 200, 100, 60
+blurTex = CreateTexture(512, 512, 1)
+
+; Flips 8..12: Each frame renders 3D, runs CopyRect readback, sleeps 60ms (yielding mid-frame),
+; draws a bright green HUD strip at top, then Flips. No presented tick may ever miss the HUD!
+For f = 1 To 5
+    TurnEntity cube, 0, 10, 0
+    RenderWorld
+    CopyRect 0, 0, 512, 480, 0, 0, BackBuffer(), TextureBuffer(blurTex)
+    Delay 60
+    Color 0, 240, 0
+    Rect 0, 0, 640, 80, 1
+    Flip
+Next
+FreeTexture blurTex
+
+; --- Part C: 3D -> 2D Menu (no Cls, then Cls) -> 3D re-entry ---
+; Flip 13: Pure 2D frame WITHOUT Cls (must clear to black, zero stale 3D, zero #4D4D4D gray)
+Color 255, 255, 255
+Text 16, 440, "menu-2d"
+Flip
+
+; Flip 14: Pure 2D frame WITH Cls + blue panel
+ClsColor 0, 0, 0
+Cls
+Color 20, 60, 200
+Rect 100, 100, 200, 150, 1
+Flip
+
+; Flip 15: Re-enter 3D with green background
+CameraClsColor cam, 30, 180, 60
+EntityColor cube, 255, 255, 0
+RenderWorld
+Flip
+
+; Flip 16: Final flip so flip 15 settles
+Flip
+Print "Godot frame stability checks passed"
+End

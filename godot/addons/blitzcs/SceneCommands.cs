@@ -1,0 +1,884 @@
+#nullable enable
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Blitz3DCS.Engine;
+using Godot;
+using NumMat = System.Numerics.Matrix4x4;
+using NumVec3 = System.Numerics.Vector3;
+
+namespace BlitzCS.GodotHost;
+
+internal sealed class BlitzCameraState
+{
+    public int ProjMode = 1; // 0=off, 1=perspective, 2=ortho
+    public float Zoom = 1f;
+    public float Near = 1f;
+    public float Far = 1000f;
+    public bool ClearColor = true;
+    public bool ClearDepth = true;
+    public Godot.Color BgColor = Colors.Black;
+    public (int X, int Y, int W, int H)? Viewport;
+    public int FogMode;
+    public Godot.Color FogColor = Colors.Black;
+    public float FogNear = 1f;
+    public float FogFar = 1000f;
+    public bool EverOrthoOverlay;
+
+    public BlitzCameraState Copy() => new()
+    {
+        ProjMode = ProjMode, Zoom = Zoom, Near = Near, Far = Far,
+        ClearColor = ClearColor, ClearDepth = ClearDepth, BgColor = BgColor,
+        Viewport = Viewport, FogMode = FogMode, FogColor = FogColor,
+        FogNear = FogNear, FogFar = FogFar, EverOrthoOverlay = EverOrthoOverlay
+    };
+}
+
+public static partial class Commands
+{
+    private sealed class NodeSyncState
+    {
+        public bool Initialized;
+        public bool LastVisible;
+        public Transform3D LastTransform;
+        public int CachedParentId = -1;
+        public bool CachedIsOrthoOverlay;
+        public bool IsMesh;
+        public BlitzMeshRecord? MeshRec;
+    }
+
+    private static readonly Dictionary<int, Node3D> Nodes = [];
+    private static readonly Dictionary<int, NodeSyncState> NodeSync = [];
+    private static readonly Dictionary<int, BlitzCameraState> Cameras = [];
+    private static int width, height;
+    private static Godot.Environment? world;
+    private static int triangles;
+    private static NumVec3 _projectedPoint;
+    private static bool _rendered3DThisFrame;
+    private static int _lastRendered3DCameraId;
+    private static Viewport.DebugDrawEnum _viewportDebugDraw = Viewport.DebugDrawEnum.Disabled;
+    private static Viewport.Msaa _viewportMsaa = Viewport.Msaa.Disabled;
+    private static SceneGraph Scene => LegacyScene.Current;
+
+    public static void Graphics(int w, int h, int depth = 0, int mode = 0) => Graphics3D(w, h, depth, mode);
+    public static void Graphics3D(int w, int h, int depth = 0, int mode = 0) => Run(() =>
+    {
+        if (w < 1 || h < 1) throw new ArgumentOutOfRangeException(nameof(w));
+        var window = Host.GetWindow();
+        window.ContentScaleSize = new Vector2I(w, h);
+        window.ContentScaleMode = Window.ContentScaleModeEnum.Viewport;
+        if (DisplayServer.GetName() != "headless")
+        {
+            window.Size = new Vector2I(w, h);
+            if (mode == 1) window.Mode = Window.ModeEnum.Fullscreen;
+            else if (window.Mode == Window.ModeEnum.Fullscreen) window.Mode = Window.ModeEnum.Windowed;
+        }
+        width = w;
+        height = h;
+        world ??= new Godot.Environment
+        {
+            BackgroundMode = Godot.Environment.BGMode.Color, BackgroundColor = Colors.Black,
+            AmbientLightSource = Godot.Environment.AmbientSource.Color,
+            AmbientLightColor = Colors.White, AmbientLightEnergy = 1f
+        };
+        Draw_EnsurePresentationMain();
+    });
+
+    public static int GraphicsWidth() => width;
+    public static int GraphicsHeight() => height;
+    public static int GraphicsDepth() => width == 0 ? 0 : 32;
+
+    private static readonly Vector2I[] StandardModes =
+    [
+        new(640, 480), new(800, 600), new(1024, 768),
+        new(1280, 720), new(1280, 800), new(1280, 1024),
+        new(1366, 768), new(1440, 900), new(1600, 900),
+        new(1680, 1050), new(1920, 1080), new(2560, 1440), new(3840, 2160)
+    ];
+
+    private static Vector2I[] DesktopModes()
+    {
+        var screens = Enumerable.Range(0, DisplayServer.GetScreenCount())
+            .Select(i => DisplayServer.ScreenGetSize(i))
+            .Where(v => v.X > 0 && v.Y > 0)
+            .Distinct()
+            .ToList();
+        if (screens.Count == 0)
+            return [new(640, 480), new(800, 600), new(1024, 768), new(1280, 720)];
+
+        int maxW = screens.Max(s => s.X);
+        int maxH = screens.Max(s => s.Y);
+        var modes = new List<Vector2I>();
+        foreach (var m in StandardModes)
+            if (m.X <= maxW && m.Y <= maxH) modes.Add(m);
+        foreach (var s in screens)
+            if (!modes.Contains(s)) modes.Add(s);
+        modes.Sort((a, b) => a.X != b.X ? a.X.CompareTo(b.X) : a.Y.CompareTo(b.Y));
+        return modes.ToArray();
+    }
+
+    private static Vector2I Mode(int mode) => Call(() => DesktopModes()[mode - 1]);
+    public static int CountGfxModes3D() => Call(() => DesktopModes().Length);
+    public static int CountGfxModes() => CountGfxModes3D();
+    public static int GfxModeWidth(int mode) => Mode(mode).X;
+    public static int GfxModeHeight(int mode) => Mode(mode).Y;
+    public static int GfxModeDepth(int mode) { _ = Mode(mode); return 32; }
+    public static int GfxMode3D(int mode) { _ = Mode(mode); return 1; }
+    public static int GfxDriver3D(int driver) => driver == 1 ? 1 : 0;
+    public static int GfxModeExists(int w, int h, int depth) =>
+        Call(() => depth is 0 or 16 or 32 && DesktopModes().Contains(new Vector2I(w, h)) ? 1 : 0);
+    public static int GfxMode3DExists(int w, int h, int depth) => GfxModeExists(w, h, depth);
+    public static void SetGfxDriver(int driver)
+    {
+        if (driver != 0) _ = GfxDriverName(driver);
+    }
+    public static int CountGfxDrivers() => 1;
+    public static string GfxDriverName(int driver) => driver == 1 ? "Godot" : throw new ArgumentOutOfRangeException(nameof(driver));
+
+    public static void WireFrame(int enable) => Run(() =>
+    {
+        _viewportDebugDraw = enable != 0 ? Viewport.DebugDrawEnum.Wireframe : Viewport.DebugDrawEnum.Disabled;
+        Host.GetViewport().DebugDraw = _viewportDebugDraw;
+        Draw_ApplyViewportSettingsMain();
+    });
+
+    public static void AntiAlias(int enable) => Run(() =>
+    {
+        _viewportMsaa = enable != 0 ? Viewport.Msaa.Msaa4X : Viewport.Msaa.Disabled;
+        Host.GetViewport().Msaa3D = _viewportMsaa;
+        Draw_ApplyViewportSettingsMain();
+    });
+
+    public static void EndGraphics() => Run(ResetScene);
+    public static void ClearWorld(int entities = 1, int brushes = 1, int textures = 1) => Run(() =>
+    {
+        if (entities != 0) ClearNodes();
+        if (brushes != 0) Brushes.Clear();
+        if (textures != 0)
+        {
+            lock (_texLock)
+            {
+                foreach (var tex in Textures.Values)
+                    foreach (var f in tex.Frames)
+                    {
+                        f.DisposeTextures();
+                        UnregisterBuffer(f.Handle);
+                    }
+                Textures.Clear();
+            }
+        }
+    });
+
+    private static T NodeFor<T>(int id) where T : Node3D =>
+        Nodes.TryGetValue(id, out var node) && node is T typed ? typed :
+            throw new ArgumentException($"Entity {id} is not a live {typeof(T).Name}.");
+
+    private static void ClearNodes()
+    {
+        foreach (var node in Nodes.Values) node.QueueFree();
+        Nodes.Clear();
+        NodeSync.Clear();
+        Cameras.Clear();
+        Meshes.Clear();
+        DirtyMeshes.Clear();
+        DirtyCollisions.Clear();
+        DynamicSurfaces.Clear();
+        Players.Clear();
+        LegacyScene.Current = new SceneGraph();
+        triangles = 0;
+        _rendered3DThisFrame = false;
+        _lastRendered3DCameraId = 0;
+    }
+
+    private static void ResetScene()
+    {
+        ClearNodes();
+        ResetTexturesAndBrushes();
+        width = height = nextSurface = 0;
+        world = null;
+        _projectedPoint = default;
+        _viewportDebugDraw = Viewport.DebugDrawEnum.Disabled;
+        _viewportMsaa = Viewport.Msaa.Disabled;
+    }
+
+    private static int Attach(Node3D node, int id)
+    {
+        node.Name = $"Blitz_{id}";
+        node.SetMeta("blitz_entity", id);
+        Host.AddChild(node);
+        Nodes.Add(id, node);
+        NodeSync[id] = new NodeSyncState { LastVisible = node.Visible };
+        if (node is Camera3D) Cameras[id] = new BlitzCameraState();
+        return id;
+    }
+
+    public static int CreatePivot(int parent = 0) => Call(() => Attach(new Node3D(), Scene.CreatePivot(parent)));
+
+    public static int CreateCamera(int parent = 0) => Call(() =>
+    {
+        world ??= new Godot.Environment
+        {
+            BackgroundMode = Godot.Environment.BGMode.Color, BackgroundColor = Colors.Black,
+            AmbientLightSource = Godot.Environment.AmbientSource.Color,
+            AmbientLightColor = Colors.White, AmbientLightEnergy = 1f
+        };
+        var env = (Godot.Environment)world.Duplicate();
+        return Attach(new Camera3D
+        {
+            Environment = env, KeepAspect = Camera3D.KeepAspectEnum.Width, Fov = 90f, Near = 1f, Far = 1000f, Current = false
+        }, Scene.CreatePivot(parent));
+    });
+
+    public static int CopyEntity(int entity, int parent = 0) => Call(() =>
+    {
+        var source = Scene.GetSubtreeEntityIds(entity);
+        var clone = Scene.CopyEntity(entity, parent);
+        var copies = Scene.GetSubtreeEntityIds(clone);
+        for (int i = 0; i < source.Length; i++)
+        {
+            int srcId = source[i], dstId = copies[i];
+            var copy = (Node3D)Nodes[srcId].Duplicate();
+            copy.Visible = false;
+            if (copy is Camera3D camCopy) camCopy.Current = false;
+            Attach(copy, dstId);
+            if (Cameras.TryGetValue(srcId, out var camState))
+                Cameras[dstId] = camState.Copy();
+            if (Meshes.TryGetValue(srcId, out var srcMesh))
+            {
+                if (srcMesh.GeometryDirty || srcMesh.MaterialDirty)
+                    SyncMeshMain(srcMesh);
+                // Source and copy now share one ArrayMesh and its materials.
+                srcMesh.OwnsUniqueMesh = false;
+                srcMesh.MaterialsExclusive = false;
+                var dstMesh = new BlitzMeshRecord(dstId)
+                {
+                    EntityMaterial = srcMesh.EntityMaterial.Copy(),
+                    HasEntityColor = srcMesh.HasEntityColor,
+                    HasEntityAlpha = srcMesh.HasEntityAlpha,
+                    HasEntityFX = srcMesh.HasEntityFX,
+                    HasEntityBlend = srcMesh.HasEntityBlend,
+                    HasEntityTexture = srcMesh.HasEntityTexture,
+                    Order = srcMesh.Order,
+                    FadeNear = srcMesh.FadeNear,
+                    FadeFar = srcMesh.FadeFar,
+                    CullBox = srcMesh.CullBox,
+                    Sprite = srcMesh.Sprite?.Copy(),
+                    PlaneSegments = srcMesh.PlaneSegments,
+                    OwnsUniqueMesh = false,
+                    UsesSurfaceOverrides = srcMesh.UsesSurfaceOverrides,
+                    CachedTriCount = srcMesh.CachedTriCount
+                };
+                Meshes[dstId] = dstMesh;
+                foreach (var ss in srcMesh.Surfaces)
+                {
+                    var ds = CreateSurfaceCore(dstMesh, ss.Material.Copy());
+                    ds.Vertices.AddRange(ss.Vertices);
+                    ds.Indices.AddRange(ss.Indices);
+                }
+                // Copy already duplicated src's built MeshInstance3D + ArrayMesh + Materials;
+                // do not rebuild or mutate the shared ArrayMesh unless dstMesh is later modified.
+                dstMesh.GeometryDirty = false;
+                dstMesh.MaterialDirty = false;
+                dstMesh.ColorAlphaOnlyDirty = false;
+                if (copy is MeshInstance3D dstMi && Nodes[srcId] is MeshInstance3D srcMi)
+                    dstMi.Mesh = srcMi.Mesh;
+                SyncCollisionForMesh(dstMesh);
+            }
+            if (Players.TryGetValue(srcId, out var player)) Players.Add(dstId, player.Copy());
+        }
+        return clone;
+    });
+
+    public static void FreeEntity(int entity) => Run(() => FreeEntityMain(entity));
+
+    private static void FreeEntityMain(int entity)
+    {
+        if (entity == 0) return;
+        var ids = Scene.GetSubtreeEntityIds(entity);
+        Scene.FreeEntity(entity);
+        foreach (var id in ids)
+        {
+            if (Nodes.Remove(id, out var node)) node.QueueFree();
+            NodeSync.Remove(id);
+            Cameras.Remove(id);
+            if (Meshes.Remove(id, out var mesh))
+            {
+                DirtyMeshes.Remove(mesh);
+                DirtyCollisions.Remove(mesh);
+                foreach (var s in mesh.Surfaces) DynamicSurfaces.Remove(s.Handle);
+            }
+            Players.Remove(id);
+        }
+    }
+
+    private static Godot.Color Rgb(float red, float green, float blue) =>
+        new(Math.Clamp(red / 255f, 0, 1), Math.Clamp(green / 255f, 0, 1), Math.Clamp(blue / 255f, 0, 1));
+
+    public static void CameraRange(int camera, float near, float far) => Run(() =>
+    {
+        var node = NodeFor<Camera3D>(camera);
+        var st = Cameras[camera];
+        st.Near = near;
+        st.Far = far;
+        // Original Blitz3D stores degenerate ranges (e.g., far = 0 on dark/blackout frames) without throwing.
+        float safeNear = float.IsFinite(near) && near > 0f ? Math.Clamp(near, 0.001f, 10000f) : 0.01f;
+        float safeFar = float.IsFinite(far) && far > safeNear ? MathF.Max(safeNear + 0.01f, far) : safeNear + 0.01f;
+        node.Near = safeNear;
+        node.Far = safeFar;
+        ApplyCameraProjectionMain(camera, node, st);
+    });
+
+    public static void CameraClsColor(int camera, float red, float green, float blue) => Run(() =>
+    {
+        var col = Rgb(red, green, blue);
+        Cameras[camera].BgColor = col;
+        var node = NodeFor<Camera3D>(camera);
+        if (node.Environment != null) node.Environment.BackgroundColor = col;
+    });
+
+    public static void CameraClsMode(int camera, int clsColor, int clsZBuffer) => Run(() =>
+    {
+        var st = Cameras[camera];
+        st.ClearColor = clsColor != 0;
+        st.ClearDepth = clsZBuffer != 0;
+        if (st.ProjMode == 2 && !st.ClearColor) st.EverOrthoOverlay = true;
+    });
+
+    public static void CameraViewport(int camera, int x, int y, int vpWidth, int vpHeight) => Run(() =>
+    {
+        Cameras[camera].Viewport = (x, y, Math.Max(1, vpWidth), Math.Max(1, vpHeight));
+    });
+
+    public static void CameraFogMode(int camera, int mode) => Run(() =>
+    {
+        var st = Cameras[camera];
+        st.FogMode = mode;
+        ApplyCameraFogMain(NodeFor<Camera3D>(camera), st);
+    });
+
+    public static void CameraFogColor(int camera, int red, int green, int blue) => Run(() =>
+    {
+        var st = Cameras[camera];
+        st.FogColor = Rgb(red, green, blue);
+        ApplyCameraFogMain(NodeFor<Camera3D>(camera), st);
+    });
+
+    public static void CameraFogRange(int camera, float near, float far) => Run(() =>
+    {
+        var st = Cameras[camera];
+        st.FogNear = near;
+        st.FogFar = far;
+        ApplyCameraFogMain(NodeFor<Camera3D>(camera), st);
+    });
+
+    private static void ApplyCameraFogMain(Camera3D node, BlitzCameraState st)
+    {
+        if (node.Environment == null) return;
+        node.Environment.FogEnabled = st.FogMode != 0;
+        node.Environment.FogMode = Godot.Environment.FogModeEnum.Depth;
+        node.Environment.FogLightColor = st.FogColor;
+        node.Environment.FogLightEnergy = 1f;
+        node.Environment.FogDepthBegin = MathF.Max(0f, st.FogNear);
+        node.Environment.FogDepthEnd = MathF.Max(st.FogNear + 0.01f, st.FogFar);
+        node.Environment.FogDepthCurve = 1f;
+    }
+
+    public static void CameraProjMode(int camera, int mode) => Run(() =>
+    {
+        var node = NodeFor<Camera3D>(camera);
+        var st = Cameras[camera];
+        st.ProjMode = mode;
+        if (mode == 2 && !st.ClearColor) st.EverOrthoOverlay = true;
+        if (mode == 0) return;
+        if (mode is not (1 or 2)) throw new ArgumentOutOfRangeException(nameof(mode));
+        ApplyCameraProjectionMain(camera, node, st);
+    });
+
+    public static void CameraZoom(int camera, float zoom) => Run(() =>
+    {
+        var st = Cameras[camera];
+        st.Zoom = float.IsFinite(zoom) && zoom > 0f ? zoom : 1f;
+        ApplyCameraProjectionMain(camera, NodeFor<Camera3D>(camera), st);
+    });
+
+    private static void ApplyCameraProjectionMain(int camera, Camera3D node, BlitzCameraState st)
+    {
+        float safeZoom = float.IsFinite(st.Zoom) && st.Zoom > 0f ? st.Zoom : 1f;
+        float safeNear = float.IsFinite(st.Near) && st.Near > 0f ? st.Near : 0.01f;
+        node.Projection = st.ProjMode == 2 ? Camera3D.ProjectionType.Orthogonal : Camera3D.ProjectionType.Perspective;
+        node.Fov = Math.Clamp(Mathf.RadToDeg(2f * Mathf.Atan(1f / safeZoom)), 1f, 179f);
+        node.Size = MathF.Max(0.001f, 2f * safeNear / safeZoom);
+    }
+
+    public static void CameraProject(int camera, float x, float y, float z) => Run(() =>
+    {
+        var st = Cameras[camera];
+        var vp = st.Viewport ?? (0, 0, Math.Max(1, width), Math.Max(1, height));
+        var worldMat = ToNumMatrix(Scene.GetWorldTransform(camera));
+        if (!NumMat.Invert(worldMat, out var view)) { _projectedPoint = default; return; }
+        var pt = NumVec3.Transform(new NumVec3(x, y, z), view);
+        _projectedPoint = default;
+        if (st.ProjMode != 2 && !(pt.Z > 0 && pt.Z <= st.Far)) return;
+        float w = st.Near * 2f / st.Zoom;
+        float h = w * vp.H / vp.W;
+        float scale = st.ProjMode == 2 ? 1f : st.Near / pt.Z;
+        _projectedPoint = new NumVec3((pt.X * scale / w + 0.5f) * vp.W, (0.5f - pt.Y * scale / h) * vp.H, st.Near);
+    });
+
+    public static float ProjectedX() => _projectedPoint.X;
+    public static float ProjectedY() => _projectedPoint.Y;
+    public static float ProjectedZ() => _projectedPoint.Z;
+
+    public static int EntityInView(int entity, int camera) => Call(() =>
+    {
+        if (!Cameras.TryGetValue(camera, out var st)) return 0;
+        var vp = st.Viewport ?? (0, 0, Math.Max(1, width), Math.Max(1, height));
+        var camWorld = ToNumMatrix(Scene.GetWorldTransform(camera));
+        if (!NumMat.Invert(camWorld, out var view)) return 0;
+        float aspect = (float)vp.W / Math.Max(1, vp.H);
+        float depthScale = st.Far / (st.Far - st.Near);
+        var proj = new NumMat(
+            st.Zoom, 0, 0, 0,
+            0, st.Zoom * aspect, 0, 0,
+            0, 0, depthScale, 1,
+            0, 0, -st.Near * depthScale, 0);
+        var m = ToNumMatrix(Scene.GetWorldTransform(entity)) * view * proj;
+        if (Meshes.TryGetValue(entity, out var mesh) && mesh.PlaneSegments == 0 && mesh.Sprite == null)
+        {
+            var (min, max, ok) = ComputeMeshBounds(mesh);
+            if (!ok) return 0;
+            return BoxIntersectsClipVolume(min, max, m) ? 1 : 0;
+        }
+        return BoxIntersectsClipVolume(NumVec3.Zero, NumVec3.Zero, m) ? 1 : 0;
+    });
+
+    private static bool BoxIntersectsClipVolume(NumVec3 min, NumVec3 max, NumMat m)
+    {
+        Span<NumVec3> corners =
+        [
+            new(min.X, min.Y, min.Z), new(max.X, min.Y, min.Z),
+            new(min.X, max.Y, min.Z), new(max.X, max.Y, min.Z),
+            new(min.X, min.Y, max.Z), new(max.X, min.Y, max.Z),
+            new(min.X, max.Y, max.Z), new(max.X, max.Y, max.Z)
+        ];
+        int allOut = 0b111111;
+        foreach (var c in corners)
+        {
+            float cx = c.X * m.M11 + c.Y * m.M21 + c.Z * m.M31 + m.M41;
+            float cy = c.X * m.M12 + c.Y * m.M22 + c.Z * m.M32 + m.M42;
+            float cz = c.X * m.M13 + c.Y * m.M23 + c.Z * m.M33 + m.M43;
+            float cw = c.X * m.M14 + c.Y * m.M24 + c.Z * m.M34 + m.M44;
+            int outCode = 0;
+            if (cx < -cw) outCode |= 1;
+            if (cx > cw) outCode |= 2;
+            if (cy < -cw) outCode |= 4;
+            if (cy > cw) outCode |= 8;
+            if (cz < 0) outCode |= 16;
+            if (cz > cw) outCode |= 32;
+            allOut &= outCode;
+            if (allOut == 0) return true;
+        }
+        return false;
+    }
+
+    public static int LinePick(float x, float y, float z, float dx, float dy, float dz, float radius = 0)
+    {
+        SyncDirtyCollisions();
+        return Scene.LinePick(x, y, z, dx, dy, dz, radius);
+    }
+
+    public static int EntityPick(int entity, float range)
+    {
+        SyncDirtyCollisions();
+        return Scene.EntityPick(entity, range);
+    }
+
+    public static int EntityVisible(int source, int destination)
+    {
+        SyncDirtyCollisions();
+        return Scene.EntityVisible(source, destination) ? 1 : 0;
+    }
+
+    public static int CameraPick(int camera, float x, float y)
+    {
+        var st = Call(() => Cameras[camera].Copy());
+        var vp = st.Viewport ?? (0, 0, Math.Max(1, width), Math.Max(1, height));
+        float w = st.Near * 2f / st.Zoom;
+        float h = w * vp.H / vp.W;
+        float nx = (x / vp.W - 0.5f) * w;
+        float ny = (0.5f - y / vp.H) * h;
+        var camWorld = ToNumMatrix(Scene.GetWorldTransform(camera));
+        var origin = st.ProjMode == 2 ? new NumVec3(nx, ny, 0) : NumVec3.Zero;
+        var dir = st.ProjMode == 2 ? new NumVec3(0, 0, st.Far) : new NumVec3(nx * st.Far / st.Near, ny * st.Far / st.Near, st.Far);
+        origin = NumVec3.Transform(origin, camWorld);
+        dir = NumVec3.TransformNormal(dir, camWorld);
+        return LinePick(origin.X, origin.Y, origin.Z, dir.X, dir.Y, dir.Z);
+    }
+
+    public static int CreateLight(int type = 1, int parent = 0) => Call(() =>
+    {
+        Light3D light = type switch
+        {
+            1 => new DirectionalLight3D { Visible = false },
+            2 => new OmniLight3D { Visible = false },
+            3 => new SpotLight3D { Visible = false },
+            _ => throw new ArgumentOutOfRangeException(nameof(type))
+        };
+        return Attach(light, Scene.CreatePivot(parent));
+    });
+
+    public static void LightColor(int light, float red, float green, float blue) =>
+        Run(() => NodeFor<Light3D>(light).LightColor = Rgb(red, green, blue));
+
+    public static void LightRange(int light, float range) => Run(() =>
+    {
+        switch (NodeFor<Light3D>(light))
+        {
+            case OmniLight3D omni: omni.OmniRange = MathF.Max(0.01f, range); break;
+            case SpotLight3D spot: spot.SpotRange = MathF.Max(0.01f, range); break;
+        }
+    });
+
+    public static void LightConeAngles(int light, float innerAngle, float outerAngle) => Run(() =>
+    {
+        if (NodeFor<Light3D>(light) is SpotLight3D spot)
+            spot.SpotAngle = Math.Clamp(outerAngle * 0.5f, 1f, 89f);
+    });
+
+    public static void AmbientLight(float red, float green, float blue) => Run(() =>
+    {
+        var col = Rgb(red, green, blue);
+        if (world != null) world.AmbientLightColor = col;
+        foreach (var camId in Cameras.Keys)
+            if (Nodes.TryGetValue(camId, out var n) && n is Camera3D c && c.Environment != null)
+                c.Environment.AmbientLightColor = col;
+    });
+
+    private static Vector3 ToGodot(SceneVector3 v) => new(v.X, v.Y, -v.Z);
+
+    private static NumMat ToNumMatrix(SceneTransform t) => new(
+        t.BasisX.X, t.BasisX.Y, t.BasisX.Z, 0,
+        t.BasisY.X, t.BasisY.Y, t.BasisY.Z, 0,
+        t.BasisZ.X, t.BasisZ.Y, t.BasisZ.Z, 0,
+        t.Position.X, t.Position.Y, t.Position.Z, 1);
+
+    private static Transform3D NumMatrixToGodot(NumMat m) => new(
+        new Vector3(m.M11, m.M12, -m.M13),
+        new Vector3(m.M21, m.M22, -m.M23),
+        new Vector3(-m.M31, -m.M32, m.M33),
+        new Vector3(m.M41, m.M42, -m.M43));
+
+    private static bool IsOrthoOverlayEntity(int id)
+    {
+        int cur = Scene.GetParent(id);
+        while (cur != 0)
+        {
+            if (Cameras.TryGetValue(cur, out var cst) && (cst.EverOrthoOverlay || (cst.ProjMode == 2 && !cst.ClearColor)))
+                return true;
+            cur = Scene.GetParent(cur);
+        }
+        return false;
+    }
+
+    public static void RenderWorld(float tween = 1) => Run(() =>
+    {
+        long tStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        SyncAllDirtyMeshesMain();
+        long tAfterMesh = System.Diagnostics.Stopwatch.GetTimestamp();
+        Game.ProfSyncMeshMs += System.Diagnostics.Stopwatch.GetElapsedTime(tStart, tAfterMesh).TotalMilliseconds;
+
+        var activePerspective = new List<(int Id, Camera3D Node, BlitzCameraState State)>();
+        var activeOrthoOverlay = new List<(int Id, BlitzCameraState State)>();
+
+        foreach (var (id, st) in Cameras)
+        {
+            if (st.ProjMode == 0 || !Scene.IsVisibleInHierarchy(id)) continue;
+            if (st.ProjMode == 2 && !st.ClearColor)
+                activeOrthoOverlay.Add((id, st));
+            else if (Nodes.TryGetValue(id, out var n) && n is Camera3D cam)
+                activePerspective.Add((id, cam, st));
+        }
+
+        // 1. Main 3D camera pass (Godot native Camera3D + Node3D scene).
+        if (activePerspective.Count > 0)
+        {
+            var mainCam = activePerspective[0];
+            var mainCamWorld = ToNumMatrix(Scene.GetWorldTransform(mainCam.Id));
+
+            if (mainCam.State.ClearColor)
+            {
+                var vp = mainCam.State.Viewport;
+                if (vp == null || (vp.Value.X <= 0 && vp.Value.Y <= 0 && vp.Value.W >= width && vp.Value.H >= height))
+                    ClearPendingOverlayFor3D();
+            }
+
+            triangles = 0;
+            foreach (var (id, node) in Nodes)
+            {
+                if (!NodeSync.TryGetValue(id, out var sync))
+                    NodeSync[id] = sync = new NodeSyncState { LastVisible = node.Visible };
+
+                if (!sync.IsMesh && Meshes.TryGetValue(id, out var foundMesh))
+                {
+                    sync.IsMesh = true;
+                    sync.MeshRec = foundMesh;
+                }
+
+                int parentId = Scene.GetParent(id);
+                if (sync.CachedParentId != parentId)
+                {
+                    sync.CachedParentId = parentId;
+                    sync.CachedIsOrthoOverlay = IsOrthoOverlayEntity(id);
+                }
+
+                if (sync.IsMesh && sync.CachedIsOrthoOverlay)
+                {
+                    if (sync.LastVisible || !sync.Initialized)
+                    {
+                        node.Visible = false;
+                        sync.LastVisible = false;
+                        sync.Initialized = true;
+                    }
+                    continue;
+                }
+
+                bool visible = Scene.IsVisibleInHierarchy(id);
+                if (visible != sync.LastVisible || !sync.Initialized)
+                {
+                    node.Visible = visible;
+                    sync.LastVisible = visible;
+                }
+
+                if (!visible)
+                {
+                    sync.Initialized = true;
+                    continue;
+                }
+
+                var t = Scene.GetWorldTransform(id);
+                Transform3D nextTransform;
+                if (sync.MeshRec is { } meshRec)
+                {
+                    if (meshRec.Sprite != null)
+                    {
+                        var spriteMat = BuildSpriteWorldMatrix(meshRec.Sprite, ToNumMatrix(t), mainCamWorld);
+                        nextTransform = NumMatrixToGodot(spriteMat);
+                    }
+                    else
+                    {
+                        nextTransform = new Transform3D(ToGodot(t.BasisX), ToGodot(t.BasisY), -ToGodot(t.BasisZ), ToGodot(t.Position));
+                    }
+                    triangles += meshRec.CachedTriCount;
+                }
+                else
+                {
+                    nextTransform = new Transform3D(ToGodot(t.BasisX), ToGodot(t.BasisY), -ToGodot(t.BasisZ), ToGodot(t.Position));
+                }
+
+                if (!sync.Initialized || !nextTransform.IsEqualApprox(sync.LastTransform))
+                {
+                    node.Transform = nextTransform;
+                    sync.LastTransform = nextTransform;
+                }
+                sync.Initialized = true;
+            }
+
+            // Scene-tree Camera3Ds stay non-current; offscreen SubViewport cameras mirror _lastRendered3DCameraId.
+            foreach (var (id, _) in Cameras)
+                if (Nodes.TryGetValue(id, out var n) && n is Camera3D c && c.Current)
+                    c.ClearCurrent(false);
+
+            _lastRendered3DCameraId = mainCam.Id;
+            _rendered3DThisFrame = true;
+            Game.ProfNodeSyncMs += System.Diagnostics.Stopwatch.GetElapsedTime(tAfterMesh).TotalMilliseconds;
+        }
+
+        // 2. Orthographic overlay camera passes (e.g., AATextCam, fresize_cam, ark_blur_cam).
+        long tOrtho = System.Diagnostics.Stopwatch.GetTimestamp();
+        foreach (var (camId, st) in activeOrthoOverlay)
+            RenderOrthoOverlayPassMain(camId, st);
+        Game.ProfOrthoMs += System.Diagnostics.Stopwatch.GetElapsedTime(tOrtho).TotalMilliseconds;
+        double rwTotal = System.Diagnostics.Stopwatch.GetElapsedTime(tStart).TotalMilliseconds;
+        Game.ProfRenderWorldMs += rwTotal;
+        if (Host.ProfileFrames && rwTotal > 250)
+            GD.Print($"[BLITZ_SLOWRW] flip={Game.Flips} totalMs={rwTotal:F0} meshMs={System.Diagnostics.Stopwatch.GetElapsedTime(tStart, tAfterMesh).TotalMilliseconds:F0} lastBatch={_lastSyncBatch} orthoMs={System.Diagnostics.Stopwatch.GetElapsedTime(tOrtho).TotalMilliseconds:F0} nodes={Nodes.Count} meshes={Meshes.Count} ortho={activeOrthoOverlay.Count} persp={activePerspective.Count}");
+    });
+
+    private static void RenderOrthoOverlayPassMain(int camId, BlitzCameraState st)
+    {
+        var vp = st.Viewport ?? (0, 0, Math.Max(1, width), Math.Max(1, height));
+        if (vp.W <= 0 || vp.H <= 0) return;
+        if (!float.IsFinite(st.Near) || !float.IsFinite(st.Far) || st.Near <= 0f || st.Far <= st.Near) return;
+
+        var camWorld = ToNumMatrix(Scene.GetWorldTransform(camId));
+        if (!NumMat.Invert(camWorld, out var view)) return;
+
+        float aspect = (float)vp.W / vp.H;
+        float xScale = st.Zoom / st.Near;
+        float yScale = st.Zoom * aspect / st.Near;
+
+        // Collect visible meshes within [Near, Far] of this ortho camera, sorted by EntityOrder descending.
+        // Isolated overlay cameras positioned far from world origin (e.g., ark_blur_cam at z=10000, AATextCam at z=-20000)
+        // only render their own subtree, avoiding a full scan of thousands of static world meshes every frame.
+        var candidates = new List<(BlitzMeshRecord Mesh, NumMat World)>();
+        bool isolatedFarOrtho = MathF.Abs(camWorld.M41) > 1000f || MathF.Abs(camWorld.M42) > 1000f || MathF.Abs(camWorld.M43) > 1000f;
+        if (isolatedFarOrtho)
+        {
+            var subtree = Scene.GetSubtreeEntityIds(camId);
+            for (int i = 0; i < subtree.Length; i++)
+            {
+                int id = subtree[i];
+                if (id == camId || !Meshes.TryGetValue(id, out var rec) || !Scene.IsVisibleInHierarchy(id)) continue;
+                var worldMat = ToNumMatrix(Scene.GetWorldTransform(id));
+                if (rec.Sprite != null) worldMat = BuildSpriteWorldMatrix(rec.Sprite, worldMat, camWorld);
+                var originCam = NumVec3.Transform(NumVec3.Zero, worldMat * view);
+                if (originCam.Z < st.Near - 0.5f || originCam.Z > st.Far + 0.5f) continue;
+                candidates.Add((rec, worldMat));
+            }
+        }
+        else
+        {
+            foreach (var (id, rec) in Meshes)
+            {
+                if (!Scene.IsVisibleInHierarchy(id)) continue;
+                var worldMat = ToNumMatrix(Scene.GetWorldTransform(id));
+                if (rec.Sprite != null) worldMat = BuildSpriteWorldMatrix(rec.Sprite, worldMat, camWorld);
+                var originCam = NumVec3.Transform(NumVec3.Zero, worldMat * view);
+                if (originCam.Z < st.Near - 0.5f || originCam.Z > st.Far + 0.5f) continue;
+                candidates.Add((rec, worldMat));
+            }
+        }
+
+        candidates.Sort((a, b) => b.Mesh.Order.CompareTo(a.Mesh.Order));
+
+        float clipMinX = vp.X, clipMinY = vp.Y, clipMaxX = vp.X + vp.W, clipMaxY = vp.Y + vp.H;
+
+        foreach (var (meshRec, worldMat) in candidates)
+        {
+            var mv = worldMat * view;
+            foreach (var surf in meshRec.Surfaces)
+            {
+                if (surf.Vertices.Count == 0 || surf.Indices.Count < 3) continue;
+
+                var matColor = surf.Material.Color;
+                if (meshRec.HasEntityColor)
+                    matColor = new Godot.Color(meshRec.EntityMaterial.Color.R, meshRec.EntityMaterial.Color.G, meshRec.EntityMaterial.Color.B, matColor.A);
+                if (meshRec.HasEntityAlpha)
+                    matColor.A = meshRec.EntityMaterial.Color.A;
+
+                int effects = surf.Material.Effects | (meshRec.HasEntityFX ? meshRec.EntityMaterial.Effects : 0);
+                bool useVertColor = (effects & 2) != 0;
+                if (!useVertColor && matColor.A <= 0.001f) continue;
+                int blend = meshRec.HasEntityBlend ? meshRec.EntityMaterial.Blend : surf.Material.Blend;
+
+                BlitzTextureRecord? texRec = null;
+                int texFrame = 0;
+                for (int l = 0; l < 8; l++)
+                {
+                    var layer = meshRec.HasEntityTexture && meshRec.EntityMaterial.Layers[l].Texture != null
+                        ? meshRec.EntityMaterial.Layers[l]
+                        : surf.Material.Layers[l];
+                    if (layer.Texture != null) { texRec = layer.Texture; texFrame = layer.Frame; break; }
+                }
+
+                var pts = new List<Vector2>(surf.Indices.Count);
+                var cols = new List<Godot.Color>(surf.Indices.Count);
+                var uvs = new List<Vector2>(surf.Indices.Count);
+
+                for (int i = 0; i + 2 < surf.Indices.Count; i += 3)
+                {
+                    int ia = surf.Indices[i], ib = surf.Indices[i + 1], ic = surf.Indices[i + 2];
+                    if ((uint)ia >= (uint)surf.Vertices.Count || (uint)ib >= (uint)surf.Vertices.Count || (uint)ic >= (uint)surf.Vertices.Count)
+                        continue;
+
+                    var va = surf.Vertices[ia];
+                    var vb = surf.Vertices[ib];
+                    var vc = surf.Vertices[ic];
+
+                    var pa = NumVec3.Transform(va.Pos, mv);
+                    var pb = NumVec3.Transform(vb.Pos, mv);
+                    var pc = NumVec3.Transform(vc.Pos, mv);
+
+                    // Strict near/far cull: skip triangles behind or crossing near plane, or entirely beyond far plane.
+                    if (pa.Z < st.Near || pb.Z < st.Near || pc.Z < st.Near ||
+                        (pa.Z > st.Far && pb.Z > st.Far && pc.Z > st.Far))
+                        continue;
+
+                    Vector2 Project(NumVec3 p) => new(
+                        vp.X + (p.X * xScale * 0.5f + 0.5f) * vp.W,
+                        vp.Y + (0.5f - p.Y * yScale * 0.5f) * vp.H);
+
+                    Godot.Color Col(BlitzVertex v) => useVertColor
+                        ? new Godot.Color(matColor.R * v.Color.R, matColor.G * v.Color.G, matColor.B * v.Color.B, matColor.A * v.Color.A)
+                        : matColor;
+
+                    Vector2 Uv(BlitzVertex v) => texRec != null && texRec.CoordSet != 0 ? v.Uv1 : v.Uv0;
+
+                    var poly = new List<(Vector2 Pos, Godot.Color Col, Vector2 Uv)>(6)
+                    {
+                        (Project(pa), Col(va), Uv(va)),
+                        (Project(pb), Col(vb), Uv(vb)),
+                        (Project(pc), Col(vc), Uv(vc))
+                    };
+
+                    ClipPolygon(poly, clipMinX, clipMinY, clipMaxX, clipMaxY);
+                    for (int k = 1; k + 1 < poly.Count; k++)
+                    {
+                        pts.Add(poly[0].Pos); cols.Add(poly[0].Col); uvs.Add(poly[0].Uv);
+                        pts.Add(poly[k].Pos); cols.Add(poly[k].Col); uvs.Add(poly[k].Uv);
+                        pts.Add(poly[k + 1].Pos); cols.Add(poly[k + 1].Col); uvs.Add(poly[k + 1].Uv);
+                    }
+                }
+
+                if (pts.Count >= 3)
+                {
+                    EnqueueOverlayTriangles(new BlitzOverlayTriangles
+                    {
+                        Points = pts.ToArray(),
+                        Colors = cols.ToArray(),
+                        Uvs = uvs.ToArray(),
+                        Texture = texRec?.GetFrame(texFrame),
+                        BlendMode = blend
+                    });
+                }
+            }
+        }
+    }
+
+    private static void ClipPolygon(List<(Vector2 Pos, Godot.Color Col, Vector2 Uv)> poly, float minX, float minY, float maxX, float maxY)
+    {
+        ClipEdge(poly, v => v.Pos.X >= minX, (a, b) => (minX - a.Pos.X) / (b.Pos.X - a.Pos.X));
+        ClipEdge(poly, v => v.Pos.X <= maxX, (a, b) => (maxX - a.Pos.X) / (b.Pos.X - a.Pos.X));
+        ClipEdge(poly, v => v.Pos.Y >= minY, (a, b) => (minY - a.Pos.Y) / (b.Pos.Y - a.Pos.Y));
+        ClipEdge(poly, v => v.Pos.Y <= maxY, (a, b) => (maxY - a.Pos.Y) / (b.Pos.Y - a.Pos.Y));
+    }
+
+    private static void ClipEdge(
+        List<(Vector2 Pos, Godot.Color Col, Vector2 Uv)> poly,
+        Func<(Vector2 Pos, Godot.Color Col, Vector2 Uv), bool> inside,
+        Func<(Vector2 Pos, Godot.Color Col, Vector2 Uv), (Vector2 Pos, Godot.Color Col, Vector2 Uv), float> intersectT)
+    {
+        if (poly.Count == 0) return;
+        var output = new List<(Vector2 Pos, Godot.Color Col, Vector2 Uv)>(poly.Count + 2);
+        var prev = poly[^1];
+        bool prevIn = inside(prev);
+        for (int i = 0; i < poly.Count; i++)
+        {
+            var cur = poly[i];
+            bool curIn = inside(cur);
+            if (curIn != prevIn)
+            {
+                float t = Math.Clamp(intersectT(prev, cur), 0f, 1f);
+                output.Add((prev.Pos.Lerp(cur.Pos, t), prev.Col.Lerp(cur.Col, t), prev.Uv.Lerp(cur.Uv, t)));
+            }
+            if (curIn) output.Add(cur);
+            prev = cur;
+            prevIn = curIn;
+        }
+        poly.Clear();
+        poly.AddRange(output);
+    }
+
+    public static int TrisRendered() => triangles;
+}

@@ -1,0 +1,3 @@
+[submodule "external/BlitzCS"]
+	path = external/BlitzCS
+	url = https://github.com/marcelo761/BlitzCS.git

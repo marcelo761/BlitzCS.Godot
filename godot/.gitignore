@@ -1,0 +1,5 @@
+.godot/
+*.uid
+*.import
+blitzcs.cfg
+addons/blitzcs/lib/

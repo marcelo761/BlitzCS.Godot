@@ -1,0 +1,20 @@
+<Project Sdk="Godot.NET.Sdk/4.7.2">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>14.0</LangVersion>
+    <!-- The BASIC runtime is CPU-bound game code; Godot's Debug configuration would JIT it unoptimized. -->
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+  <ItemGroup Condition="!Exists('addons/blitzcs/lib/BlitzCS.Compiler.dll')">
+    <ProjectReference Include="../external/BlitzCS/src/BlitzCS.Compiler/BlitzCS.Compiler.csproj" SetConfiguration="Configuration=Release" />
+    <ProjectReference Include="../external/BlitzCS/src/BlitzCS.NativeInterop/BlitzCS.NativeInterop.csproj" SetConfiguration="Configuration=Release" />
+    <ProjectReference Include="../external/BlitzCS/src/Blitz3DCS.Audio/Blitz3DCS.Audio.csproj" SetConfiguration="Configuration=Release" />
+    <ProjectReference Include="../external/BlitzCS/src/Blitz3DCS.Engine/Blitz3DCS.Engine.csproj" SetConfiguration="Configuration=Release" />
+    <ProjectReference Include="../external/BlitzCS/src/Blitz3DCS.Runtime/Blitz3DCS.Runtime.csproj" SetConfiguration="Configuration=Release" />
+    <ProjectReference Include="../external/BlitzCS/src/BlitzCS.LegacyRuntime/BlitzCS.LegacyRuntime.csproj" SetConfiguration="Configuration=Release" />
+  </ItemGroup>
+  <Import Project="addons/blitzcs/BlitzCS.props" Condition="Exists('addons/blitzcs/lib/BlitzCS.Compiler.dll')" />
+</Project>

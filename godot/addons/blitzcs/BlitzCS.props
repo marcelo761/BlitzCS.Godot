@@ -1,0 +1,7 @@
+<Project>
+  <ItemGroup>
+    <Reference Include="$(MSBuildThisFileDirectory)lib/*.dll">
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

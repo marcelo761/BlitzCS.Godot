@@ -1,0 +1,115 @@
+using System.Reflection;
+using System.Runtime.Loader;
+using Blitz3DCS.Engine;
+using Blitz3DCS.Audio;
+using Blitz3DCS.Runtime;
+using BlitzCS.Compiler;
+using BlitzCS.LegacyRuntime;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+
+namespace BlitzCS.GodotHost;
+
+internal static class BasicProgram
+{
+    private static ExternalFunctionRegistry Registry(AssemblyLoadContext metadata, string directory)
+    {
+        var functions = new Dictionary<string, ExternalFunction>(StringComparer.OrdinalIgnoreCase);
+        Type[] providers = [typeof(LegacyScene), typeof(LegacyMath), typeof(LegacyStrings),
+            typeof(LegacyBanks), typeof(LegacyDiagnostics), typeof(LegacyCompression), typeof(LegacyZip),
+            typeof(LegacyErrors), typeof(FSOUND), typeof(LegacyStreams), typeof(LegacySystem), typeof(Commands)];
+        foreach (var provider in providers)
+        {
+            // Godot loads the project from bytes to support script reload. Resolve a
+            // file-backed copy only for compiler metadata, never for execution.
+            var owner = provider;
+            if (string.IsNullOrEmpty(provider.Assembly.Location))
+            {
+                var path = Path.Combine(directory, provider.Assembly.GetName().Name + ".dll");
+                var assembly = metadata.LoadFromAssemblyPath(path);
+                if (assembly.ManifestModule.ModuleVersionId != provider.Module.ModuleVersionId)
+                    throw new InvalidOperationException("Rebuild and reload the Godot project before importing.");
+                owner = assembly.GetType(provider.FullName!, true)!;
+            }
+            foreach (var method in owner.GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly))
+            {
+                if (method.IsSpecialName || method.IsGenericMethod) continue;
+                if (provider == typeof(LegacyStreams) && (method.Name.Contains("TCP", StringComparison.Ordinal) ||
+                    method.GetParameters().Any(p => p.Name == "path"))) continue;
+                if (provider == typeof(LegacyZip) && method.Name is ("ZlibWapi_UnzOpen" or "ZlibWapi_UnzClose" or "ZlibWapi_ZipOpen" or "ZlibWapi_ZipClose")) continue;
+                if (provider == typeof(LegacyErrors) && method.Name != nameof(LegacyErrors.ErrorLog)) continue;
+                if (provider == typeof(LegacySystem) && method.Name is not ("MilliSecs" or "GetEnv" or "SetEnv" or "CommandLine")) continue;
+                var name = method.Name;
+                if (provider == typeof(FSOUND))
+                {
+                    if (method.GetParameters().Any(p => p.ParameterType != typeof(int) && p.ParameterType != typeof(float))) continue;
+                    name = method.Name switch
+                    {
+                        "SampleFree" => "FSOUND_Sample_Free",
+                        _ => "FSOUND_" + (method.Name.StartsWith("Stream", StringComparison.Ordinal) ? method.Name.Insert(6, "_") : method.Name)
+                    };
+                    if (method.Name == "SetVolume")
+                        functions["FSOUND_SetVolumeAbsolute"] = new ExternalFunction("FSOUND_SetVolumeAbsolute", method);
+                }
+                functions[name] = new ExternalFunction(name, method);
+            }
+        }
+        return new ExternalFunctionRegistry(functions.Values);
+    }
+
+    // Compile only. The editor never invokes the user's code.
+    internal static byte[] Compile(string path, string directory, out int sources, out int commands)
+    {
+        if (!path.EndsWith(".bb", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Choose a BlitzBasic .bb entry point.");
+        var metadata = new AssemblyLoadContext("BlitzCS metadata", isCollectible: true);
+        var host = AssemblyLoadContext.GetLoadContext(typeof(Commands).Assembly)!;
+        metadata.Resolving += (_, name) => host.LoadFromAssemblyName(name);
+        try { return Emit(path, Registry(metadata, directory), out sources, out commands); }
+        finally { metadata.Unload(); }
+    }
+
+    private static byte[] Emit(string path, ExternalFunctionRegistry registry, out int sources, out int commands)
+    {
+        var generated = BasicCompiler.CompileHosted(File.ReadAllText(path), path, registry, out var files);
+        sources = files.Count;
+        commands = registry.Functions.Count;
+        var platform = (string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")
+            ?? throw new InvalidOperationException("The .NET host did not supply platform assemblies.");
+        var references = platform.Split(Path.PathSeparator).Concat(registry.ReferencePaths)
+            .Distinct().Select(p => MetadataReference.CreateFromFile(p));
+        var tree = CSharpSyntaxTree.ParseText(generated, new CSharpParseOptions(LanguageVersion.CSharp14));
+        var program = CSharpCompilation.Create("BlitzGame_" + Guid.NewGuid().ToString("N"), [tree], references,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, optimizationLevel: OptimizationLevel.Release));
+        using var output = new MemoryStream();
+        var result = program.Emit(output);
+        if (!result.Success)
+            throw new InvalidOperationException(string.Join("\n", result.Diagnostics
+                .Where(d => d.Severity == DiagnosticSeverity.Error).Take(20)));
+        return output.ToArray();
+    }
+
+    // Resolve before .NET probes its default context. In desktop exports the
+    // default context can load a second copy of the game host with empty statics.
+    private sealed class ProgramContext() : AssemblyLoadContext("BlitzCS game", isCollectible: true)
+    {
+        protected override Assembly Load(AssemblyName name)
+        {
+            var assembly = typeof(Commands).Assembly;
+            if (AssemblyName.ReferenceMatchesDefinition(name, assembly.GetName())) return assembly;
+            return GetLoadContext(assembly)!.LoadFromAssemblyName(name);
+        }
+    }
+
+    internal static void Execute(byte[] bytes, CancellationToken token)
+    {
+        var context = new ProgramContext();
+        try
+        {
+            using var input = new MemoryStream(bytes);
+            var entry = context.LoadFromStream(input).GetType("BlitzProgram", true)!.GetMethod("Run")!;
+            entry.CreateDelegate<Action<CancellationToken>>()(token);
+        }
+        finally { context.Unload(); }
+    }
+}
