@@ -2,6 +2,7 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using Godot;
@@ -18,7 +19,8 @@ public static partial class Commands
 
     private static StringName? _audioMasterBus;
     private static readonly Dictionary<int, _AudioSound> _audioSounds = new();
-    private static readonly Dictionary<int, _AudioChannel> _audioChannels = new();
+    // ChannelPlaying can reject retired handles on the BASIC thread. Player access stays on the main thread.
+    private static readonly ConcurrentDictionary<int, _AudioChannel> _audioChannels = new();
     private static readonly Stack<_AudioPanBus> _audioPanBusPool = new();
     private static readonly List<_AudioPanBus> _audioAllPanBuses = new();
 
@@ -377,15 +379,15 @@ public static partial class Commands
 
     public static int ChannelPlaying(int channel)
     {
-        if (channel <= 0)
-        {
-            return 0;
-        }
+        if (!_audioChannels.ContainsKey(channel)) return 0;
 
         return Call(() =>
         {
-            _AudioPruneChannels();
-            return _audioChannels.ContainsKey(channel) ? 1 : 0;
+            if (!_audioChannels.TryGetValue(channel, out var ch)) return 0;
+            if (_AudioChannelAlive(ch)) return 1;
+
+            _AudioReleaseChannel(channel);
+            return 0;
         });
     }
 
@@ -469,6 +471,9 @@ public static partial class Commands
         }
     }
 
+    private static bool _AudioChannelAlive(_AudioChannel ch) =>
+        GodotObject.IsInstanceValid(ch.Player) && (ch.Paused || ch.Player.Playing);
+
     private static void _AudioPruneChannels()
     {
         if (_audioChannels.Count == 0)
@@ -480,7 +485,7 @@ public static partial class Commands
         foreach (var kv in _audioChannels)
         {
             var ch = kv.Value;
-            if (!GodotObject.IsInstanceValid(ch.Player) || (!ch.Paused && !ch.Player.Playing))
+            if (!_AudioChannelAlive(ch))
             {
                 stale ??= new List<int>();
                 stale.Add(kv.Key);
@@ -498,7 +503,7 @@ public static partial class Commands
 
     private static void _AudioReleaseChannel(int channelId)
     {
-        if (!_audioChannels.Remove(channelId, out var ch))
+        if (!_audioChannels.TryRemove(channelId, out var ch))
         {
             return;
         }

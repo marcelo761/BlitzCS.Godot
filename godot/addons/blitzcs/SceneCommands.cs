@@ -303,8 +303,7 @@ public static partial class Commands
                 foreach (var ss in srcMesh.Surfaces)
                 {
                     var ds = CreateSurfaceCore(dstMesh, ss.Material.Copy());
-                    ds.Vertices.AddRange(ss.Vertices);
-                    ds.Indices.AddRange(ss.Indices);
+                    ds.ShareGeometryFrom(ss);
                 }
                 // Copy already duplicated src's built MeshInstance3D + ArrayMesh + Materials;
                 // do not rebuild or mutate the shared ArrayMesh unless dstMesh is later modified.

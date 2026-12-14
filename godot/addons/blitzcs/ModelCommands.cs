@@ -188,12 +188,12 @@ public static partial class Commands
                         int brushId = group.BrushId >= 0 ? group.BrushId : source.BrushId;
                         var mat = brushId >= 0 && brushId < materials.Length ? materials[brushId].Copy() : new BlitzMaterial();
                         surf = CreateSurfaceCore(rec, mat);
-                        surf.Vertices.AddRange(verts);
+                        surf.EditVertices().AddRange(verts);
                         foreach (var tri in group.Triangles)
                         {
-                            surf.Indices.Add(tri.A);
-                            surf.Indices.Add(tri.B);
-                            surf.Indices.Add(tri.C);
+                            surf.EditIndices().Add(tri.A);
+                            surf.EditIndices().Add(tri.B);
+                            surf.EditIndices().Add(tri.C);
                         }
                     }
                     else
@@ -202,12 +202,12 @@ public static partial class Commands
                         surf = rec.Surfaces[surfaceCursor];
                         if (surf.Vertices.Count == count)
                         {
-                            verts.AsSpan().CopyTo(CollectionsMarshal.AsSpan(surf.Vertices));
+                            verts.AsSpan().CopyTo(CollectionsMarshal.AsSpan(surf.EditVertices()));
                         }
                         else
                         {
-                            surf.Vertices.Clear();
-                            surf.Vertices.AddRange(verts);
+                            surf.EditVertices().Clear();
+                            surf.EditVertices().AddRange(verts);
                         }
                     }
                     surfaceCursor++;

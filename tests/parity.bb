@@ -73,6 +73,18 @@ If ImageWidth(img) <> 2 Or ImageHeight(img) <> 4 Then RuntimeError "TFormImage b
 If ImageXHandle(img) <> 2 Or ImageYHandle(img) <> 1 Then RuntimeError "TFormImage handle"
 FreeImage img
 TFormFilter 1
+original = CreateCube()
+clone = CopyEntity(original)
+originalSurface = GetSurface(original,1)
+cloneSurface = GetSurface(clone,1)
+originalX# = VertexX(originalSurface,0)
+VertexCoords cloneSurface,0,42,0,0
+If VertexX(originalSurface,0) <> originalX Then RuntimeError "Clone wrote into original vertices"
+FlipMesh original
+If TriangleVertex(originalSurface,0,1) = TriangleVertex(cloneSurface,0,1) Then RuntimeError "Original wrote into clone triangles"
+FreeEntity original
+If VertexX(cloneSurface,0) <> 42 Then RuntimeError "Clone lost its geometry"
+FreeEntity clone
 leftMesh = CreateCube()
 rightMesh = CreateCube()
 PositionEntity rightMesh,1,0,0

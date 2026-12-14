@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using Blitz3DCS.Engine;
 using Godot;
 using NumMat = System.Numerics.Matrix4x4;
@@ -28,8 +29,41 @@ internal sealed class BlitzSurface
 {
     public int Handle { get; }
     public int EntityId { get; }
-    public List<BlitzVertex> Vertices { get; } = [];
-    public List<int> Indices { get; } = [];
+    private List<BlitzVertex> vertices = [];
+    private List<int> indices = [];
+    private bool sharedVertices, sharedIndices;
+
+    public IReadOnlyList<BlitzVertex> Vertices => vertices;
+    public IReadOnlyList<int> Indices => indices;
+    public ReadOnlySpan<BlitzVertex> VertexSpan => CollectionsMarshal.AsSpan(vertices);
+
+    public void ShareGeometryFrom(BlitzSurface source)
+    {
+        vertices = source.vertices;
+        indices = source.indices;
+        sharedVertices = source.sharedVertices = true;
+        sharedIndices = source.sharedIndices = true;
+    }
+
+    public List<BlitzVertex> EditVertices()
+    {
+        if (sharedVertices)
+        {
+            vertices = new List<BlitzVertex>(vertices);
+            sharedVertices = false;
+        }
+        return vertices;
+    }
+
+    public List<int> EditIndices()
+    {
+        if (sharedIndices)
+        {
+            indices = new List<int>(indices);
+            sharedIndices = false;
+        }
+        return indices;
+    }
     public BlitzMaterial Material { get; set; } = new();
     public bool Dirty { get; set; } = true;
 
@@ -190,8 +224,8 @@ public static partial class Commands
         foreach (var ss in src.Surfaces)
         {
             var ds = CreateSurfaceCore(dst, ss.Material.Copy());
-            ds.Vertices.AddRange(ss.Vertices);
-            ds.Indices.AddRange(ss.Indices);
+            ds.EditVertices().AddRange(ss.Vertices);
+            ds.EditIndices().AddRange(ss.Indices);
         }
         return dst.EntityId;
     });
@@ -215,8 +249,8 @@ public static partial class Commands
     public static void ClearSurface(int surface, int clearVertices = 1, int clearTriangles = 1) => Run(() =>
     {
         if (!DynamicSurfaces.TryGetValue(surface, out var s)) return;
-        if (clearVertices != 0) s.Vertices.Clear();
-        if (clearTriangles != 0) s.Indices.Clear();
+        if (clearVertices != 0) s.EditVertices().Clear();
+        if (clearTriangles != 0) s.EditIndices().Clear();
         MarkSurfaceDirty(s);
     });
 
@@ -224,7 +258,7 @@ public static partial class Commands
     {
         var s = DynamicSurfaces[surface];
         int index = s.Vertices.Count;
-        s.Vertices.Add(new BlitzVertex(new NumVec3(x, y, z), NumVec3.Zero, Colors.White, new Vector2(u, v), new Vector2(u, v)));
+        s.EditVertices().Add(new BlitzVertex(new NumVec3(x, y, z), NumVec3.Zero, Colors.White, new Vector2(u, v), new Vector2(u, v)));
         MarkSurfaceDirty(s);
         return index;
     }
@@ -233,9 +267,9 @@ public static partial class Commands
     {
         var s = DynamicSurfaces[surface];
         int triIndex = s.Indices.Count / 3;
-        s.Indices.Add(v0);
-        s.Indices.Add(v1);
-        s.Indices.Add(v2);
+        s.EditIndices().Add(v0);
+        s.EditIndices().Add(v1);
+        s.EditIndices().Add(v2);
         MarkSurfaceDirty(s);
         return triIndex;
     }
@@ -245,7 +279,7 @@ public static partial class Commands
         var s = DynamicSurfaces[surface];
         var v = s.Vertices[index];
         v.Pos = new NumVec3(x, y, z);
-        s.Vertices[index] = v;
+        s.EditVertices()[index] = v;
         MarkSurfaceDirty(s);
     }
 
@@ -254,7 +288,7 @@ public static partial class Commands
         var s = DynamicSurfaces[surface];
         var v = s.Vertices[index];
         v.Normal = new NumVec3(nx, ny, nz);
-        s.Vertices[index] = v;
+        s.EditVertices()[index] = v;
         MarkSurfaceDirty(s);
     }
 
@@ -264,7 +298,7 @@ public static partial class Commands
         var v = s.Vertices[index];
         v.Color = new Godot.Color(Math.Clamp(red / 255f, 0f, 1f), Math.Clamp(green / 255f, 0f, 1f),
             Math.Clamp(blue / 255f, 0f, 1f), Math.Clamp(alpha, 0f, 1f));
-        s.Vertices[index] = v;
+        s.EditVertices()[index] = v;
         MarkSurfaceDirty(s);
     }
 
@@ -274,7 +308,7 @@ public static partial class Commands
         var v = s.Vertices[index];
         if (coordSet == 0) v.Uv0 = new Vector2(u, vCoord);
         else v.Uv1 = new Vector2(u, vCoord);
-        s.Vertices[index] = v;
+        s.EditVertices()[index] = v;
         MarkSurfaceDirty(s);
     }
 
@@ -309,9 +343,9 @@ public static partial class Commands
                 if (candidate.Material.Matches(ss.Material)) { target = candidate; break; }
             target ??= CreateSurfaceCore(dst, ss.Material.Copy());
             int baseVertex = target.Vertices.Count;
-            target.Vertices.AddRange(ss.Vertices);
+            target.EditVertices().AddRange(ss.Vertices);
             for (int i = 0; i < ss.Indices.Count; i++)
-                target.Indices.Add(ss.Indices[i] + baseVertex);
+                target.EditIndices().Add(ss.Indices[i] + baseVertex);
             MarkSurfaceDirty(target);
         }
     });
@@ -325,10 +359,10 @@ public static partial class Commands
             {
                 var v = s.Vertices[i];
                 v.Normal = -v.Normal;
-                s.Vertices[i] = v;
+                s.EditVertices()[i] = v;
             }
             for (int i = 0; i + 2 < s.Indices.Count; i += 3)
-                (s.Indices[i + 1], s.Indices[i + 2]) = (s.Indices[i + 2], s.Indices[i + 1]);
+                (s.EditIndices()[i + 1], s.EditIndices()[i + 2]) = (s.Indices[i + 2], s.Indices[i + 1]);
             MarkSurfaceDirty(s);
         }
     });
@@ -343,7 +377,7 @@ public static partial class Commands
             {
                 var v = s.Vertices[i];
                 v.Pos += offset;
-                s.Vertices[i] = v;
+                s.EditVertices()[i] = v;
             }
             MarkSurfaceDirty(s);
         }
@@ -377,7 +411,7 @@ public static partial class Commands
                 var c = v.Color;
                 var color = light.Apply(v.Pos, v.Normal, new(c.R, c.G, c.B, c.A));
                 v.Color = new Godot.Color(color.X, color.Y, color.Z, color.W);
-                surface.Vertices[i] = v;
+                surface.EditVertices()[i] = v;
             }
             MarkSurfaceDirty(surface);
         }
@@ -395,11 +429,11 @@ public static partial class Commands
                 v.Pos = new NumVec3(v.Pos.X * x, v.Pos.Y * y, v.Pos.Z * z);
                 var n = new NumVec3(v.Normal.X * y * z, v.Normal.Y * x * z, v.Normal.Z * x * y);
                 v.Normal = n.LengthSquared() > 1e-12f ? NumVec3.Normalize(n) : NumVec3.Zero;
-                s.Vertices[i] = v;
+                s.EditVertices()[i] = v;
             }
             if (flipWinding)
                 for (int i = 0; i + 2 < s.Indices.Count; i += 3)
-                    (s.Indices[i + 1], s.Indices[i + 2]) = (s.Indices[i + 2], s.Indices[i + 1]);
+                    (s.EditIndices()[i + 1], s.EditIndices()[i + 2]) = (s.Indices[i + 2], s.Indices[i + 1]);
             MarkSurfaceDirty(s);
         }
     });
@@ -425,7 +459,7 @@ public static partial class Commands
                 var v = s.Vertices[i];
                 v.Pos = Rot(v.Pos);
                 v.Normal = Rot(v.Normal);
-                s.Vertices[i] = v;
+                s.EditVertices()[i] = v;
             }
             MarkSurfaceDirty(s);
         }
@@ -453,7 +487,7 @@ public static partial class Commands
             {
                 var v = surf.Vertices[i];
                 v.Pos = new NumVec3((v.Pos.X - center.X) * sx, (v.Pos.Y - center.Y) * sy, (v.Pos.Z - center.Z) * sz) + targetCenter;
-                surf.Vertices[i] = v;
+                surf.EditVertices()[i] = v;
             }
             MarkSurfaceDirty(surf);
         }
@@ -482,7 +516,7 @@ public static partial class Commands
                 var v = s.Vertices[i];
                 var sum = accum.GetValueOrDefault(v.Pos);
                 v.Normal = sum.LengthSquared() > 1e-12f ? NumVec3.Normalize(sum) : NumVec3.UnitY;
-                s.Vertices[i] = v;
+                s.EditVertices()[i] = v;
             }
             MarkSurfaceDirty(s);
         }
@@ -522,12 +556,12 @@ public static partial class Commands
         void Face(NumVec3 a, NumVec3 b, NumVec3 c, NumVec3 d, NumVec3 n)
         {
             int i0 = s.Vertices.Count;
-            s.Vertices.Add(new(a, n, Colors.White, new(0, 0), new(0, 0)));
-            s.Vertices.Add(new(b, n, Colors.White, new(1, 0), new(1, 0)));
-            s.Vertices.Add(new(c, n, Colors.White, new(1, 1), new(1, 1)));
-            s.Vertices.Add(new(d, n, Colors.White, new(0, 1), new(0, 1)));
-            s.Indices.Add(i0); s.Indices.Add(i0 + 1); s.Indices.Add(i0 + 2);
-            s.Indices.Add(i0); s.Indices.Add(i0 + 2); s.Indices.Add(i0 + 3);
+            s.EditVertices().Add(new(a, n, Colors.White, new(0, 0), new(0, 0)));
+            s.EditVertices().Add(new(b, n, Colors.White, new(1, 0), new(1, 0)));
+            s.EditVertices().Add(new(c, n, Colors.White, new(1, 1), new(1, 1)));
+            s.EditVertices().Add(new(d, n, Colors.White, new(0, 1), new(0, 1)));
+            s.EditIndices().Add(i0); s.EditIndices().Add(i0 + 1); s.EditIndices().Add(i0 + 2);
+            s.EditIndices().Add(i0); s.EditIndices().Add(i0 + 2); s.EditIndices().Add(i0 + 3);
         }
         Face(new(-1, 1, -1), new(1, 1, -1), new(1, -1, -1), new(-1, -1, -1), new(0, 0, -1));
         Face(new(1, 1, 1), new(-1, 1, 1), new(-1, -1, 1), new(1, -1, 1), new(0, 0, 1));
@@ -555,10 +589,10 @@ public static partial class Commands
             var p = verts[i];
             var n = i < norms.Length ? norms[i] : Vector3.Up;
             var uv = i < uvs.Length ? uvs[i] : Vector2.Zero;
-            s.Vertices.Add(new(new NumVec3(p.X, p.Y, -p.Z), new NumVec3(n.X, n.Y, -n.Z), Colors.White, uv, uv));
+            s.EditVertices().Add(new(new NumVec3(p.X, p.Y, -p.Z), new NumVec3(n.X, n.Y, -n.Z), Colors.White, uv, uv));
         }
-        if (idxs.Length > 0) s.Indices.AddRange(idxs);
-        else for (int i = 0; i < verts.Length; i++) s.Indices.Add(i);
+        if (idxs.Length > 0) s.EditIndices().AddRange(idxs);
+        else for (int i = 0; i < verts.Length; i++) s.EditIndices().Add(i);
         MarkSurfaceDirty(s);
         SyncMeshMain(rec);
         SyncCollisionForMesh(rec);
@@ -601,7 +635,7 @@ public static partial class Commands
             {
                 float x = -half + gx * step;
                 float z = -half + gz * step;
-                s.Vertices.Add(new(new NumVec3(x, 0f, z), NumVec3.UnitY, Colors.White, new Vector2(x, -z), new Vector2(x, -z)));
+                s.EditVertices().Add(new(new NumVec3(x, 0f, z), NumVec3.UnitY, Colors.White, new Vector2(x, -z), new Vector2(x, -z)));
             }
         }
         int row = grid + 1;
@@ -610,8 +644,8 @@ public static partial class Commands
             for (int gx = 0; gx < grid; gx++)
             {
                 int i0 = gz * row + gx;
-                s.Indices.Add(i0); s.Indices.Add(i0 + row); s.Indices.Add(i0 + 1);
-                s.Indices.Add(i0 + 1); s.Indices.Add(i0 + row); s.Indices.Add(i0 + row + 1);
+                s.EditIndices().Add(i0); s.EditIndices().Add(i0 + row); s.EditIndices().Add(i0 + 1);
+                s.EditIndices().Add(i0 + 1); s.EditIndices().Add(i0 + row); s.EditIndices().Add(i0 + row + 1);
             }
         }
         Scene.SetInfinitePlane(rec.EntityId);
@@ -626,11 +660,11 @@ public static partial class Commands
         rec.EntityMaterial.Effects = 1; // fullbright
         rec.HasEntityFX = true;
         var s = CreateSurfaceCore(rec);
-        s.Vertices.Add(new(new(-1, 1, 0), new(0, 0, -1), Colors.White, new(0, 0), new(0, 0)));
-        s.Vertices.Add(new(new(1, 1, 0), new(0, 0, -1), Colors.White, new(1, 0), new(1, 0)));
-        s.Vertices.Add(new(new(1, -1, 0), new(0, 0, -1), Colors.White, new(1, 1), new(1, 1)));
-        s.Vertices.Add(new(new(-1, -1, 0), new(0, 0, -1), Colors.White, new(0, 1), new(0, 1)));
-        s.Indices.AddRange([0, 1, 2, 0, 2, 3]);
+        s.EditVertices().Add(new(new(-1, 1, 0), new(0, 0, -1), Colors.White, new(0, 0), new(0, 0)));
+        s.EditVertices().Add(new(new(1, 1, 0), new(0, 0, -1), Colors.White, new(1, 0), new(1, 0)));
+        s.EditVertices().Add(new(new(1, -1, 0), new(0, 0, -1), Colors.White, new(1, 1), new(1, 1)));
+        s.EditVertices().Add(new(new(-1, -1, 0), new(0, 0, -1), Colors.White, new(0, 1), new(0, 1)));
+        s.EditIndices().AddRange([0, 1, 2, 0, 2, 3]);
         MarkSurfaceDirty(s);
         return rec.EntityId;
     });

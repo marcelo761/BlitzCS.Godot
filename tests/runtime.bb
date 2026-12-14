@@ -34,7 +34,9 @@ channel = PlaySound(sound)
 If channel = 0 Then RuntimeError "Missing audio player"
 ChannelPan channel,-0.4
 PauseChannel channel
+If ChannelPlaying(channel) <> 1 Then RuntimeError "Paused channel lost"
 ResumeChannel channel
+If ChannelPlaying(channel) <> 1 Then RuntimeError "Resumed channel lost"
 file = WriteFile("save.bin")
 WriteInt file,42
 CloseFile file
@@ -56,6 +58,7 @@ Repeat
 Until frames >= 3
 FreeTimer timer
 StopChannel channel
+If ChannelPlaying(channel) <> 0 Then RuntimeError "Stopped channel still playing"
 FreeSound sound
 FreeImage icon
 Print "Godot runtime checks passed"

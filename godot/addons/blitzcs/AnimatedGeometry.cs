@@ -84,7 +84,7 @@ internal sealed class AnimatedGeometry
             {
                 var (surface, index) = stream.Vertices[i];
                 if (index >= surface.Vertices.Count) return false;
-                ref readonly var v = ref CollectionsMarshal.AsSpan(surface.Vertices)[index];
+                ref readonly var v = ref surface.VertexSpan[index];
                 min = Vec.Min(min, v.Pos);
                 max = Vec.Max(max, v.Pos);
                 positions[i] = new Vector3(v.Pos.X, v.Pos.Y, -v.Pos.Z);
