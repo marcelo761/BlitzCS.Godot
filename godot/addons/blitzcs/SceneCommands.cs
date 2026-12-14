@@ -37,19 +37,24 @@ internal sealed class BlitzCameraState
 
 public static partial class Commands
 {
-    private sealed class NodeSyncState
+    private sealed class NodeSyncState(Node3D node)
     {
+        public readonly Node3D Node = node;
+        public readonly bool IsPivot = node.GetType() == typeof(Node3D);
         public bool Initialized;
-        public bool LastVisible;
+        public bool Removed;
+        public long LastDraw;
         public Transform3D LastTransform;
-        public int CachedParentId = -1;
-        public bool CachedIsOrthoOverlay;
-        public bool IsMesh;
+        public bool Overlay;
         public BlitzMeshRecord? MeshRec;
     }
 
     private static readonly Dictionary<int, Node3D> Nodes = [];
     private static readonly Dictionary<int, NodeSyncState> NodeSync = [];
+    private static readonly List<int> VisibleIds = [];
+    private static readonly List<SceneTransform> VisibleWorlds = [];
+    private static List<NodeSyncState> lastDrawn = [], drawing = [];
+    private static long drawGeneration;
     private static readonly Dictionary<int, BlitzCameraState> Cameras = [];
     private static int width, height;
     private static Godot.Environment? world;
@@ -76,6 +81,7 @@ public static partial class Commands
         }
         width = w;
         height = h;
+        ConsoleCommands.Locate(0, 0);
         world ??= new Godot.Environment
         {
             BackgroundMode = Godot.Environment.BGMode.Color, BackgroundColor = Colors.Black,
@@ -159,12 +165,15 @@ public static partial class Commands
         {
             lock (_texLock)
             {
-                foreach (var tex in Textures.Values)
+                foreach (var tex in Textures.Values.Distinct())
+                {
+                    tex.PublicHandles = 0;
                     foreach (var f in tex.Frames)
                     {
                         f.DisposeTextures();
                         UnregisterBuffer(f.Handle);
                     }
+                }
                 Textures.Clear();
             }
         }
@@ -179,8 +188,15 @@ public static partial class Commands
         foreach (var node in Nodes.Values) node.QueueFree();
         Nodes.Clear();
         NodeSync.Clear();
+        lastDrawn.Clear();
+        drawing.Clear();
+        VisibleIds.Clear();
+        VisibleWorlds.Clear();
         Cameras.Clear();
         Meshes.Clear();
+        Terrains.Clear();
+        Spatial.Clear();
+        Md2Models.Clear();
         DirtyMeshes.Clear();
         DirtyCollisions.Clear();
         DynamicSurfaces.Clear();
@@ -208,10 +224,22 @@ public static partial class Commands
         node.SetMeta("blitz_entity", id);
         Host.AddChild(node);
         Nodes.Add(id, node);
-        NodeSync[id] = new NodeSyncState { LastVisible = node.Visible };
+        node.Visible = false;
+        NodeSync[id] = new NodeSyncState(node);
         if (node is Camera3D) Cameras[id] = new BlitzCameraState();
         return id;
     }
+
+    public static string EntityClass(int entity) => Call(() =>
+    {
+        if (entity != 0 && entity == Spatial.Listener) return "Listener";
+        if (Nodes[entity] is Light3D) return "Light";
+        if (Md2Models.ContainsKey(entity)) return "MD2";
+        if (Terrains.ContainsKey(entity)) return "Terrain";
+        if (Cameras.ContainsKey(entity)) return "Camera";
+        if (!Meshes.TryGetValue(entity, out var mesh)) return "Pivot";
+        return mesh.Sprite != null ? "Sprite" : mesh.PlaneSegments > 0 ? "Plane" : "Mesh";
+    });
 
     public static int CreatePivot(int parent = 0) => Call(() => Attach(new Node3D(), Scene.CreatePivot(parent)));
 
@@ -270,6 +298,8 @@ public static partial class Commands
                     CachedTriCount = srcMesh.CachedTriCount
                 };
                 Meshes[dstId] = dstMesh;
+                if (Md2Models.TryGetValue(srcId, out var md2)) Md2Models.Add(dstId, md2.Copy());
+                if (Terrains.TryGetValue(srcId, out var terrain)) Terrains.Add(dstId, terrain.Copy());
                 foreach (var ss in srcMesh.Surfaces)
                 {
                     var ds = CreateSurfaceCore(dstMesh, ss.Material.Copy());
@@ -300,7 +330,7 @@ public static partial class Commands
         foreach (var id in ids)
         {
             if (Nodes.Remove(id, out var node)) node.QueueFree();
-            NodeSync.Remove(id);
+            if (NodeSync.Remove(id, out var removed)) removed.Removed = true;
             Cameras.Remove(id);
             if (Meshes.Remove(id, out var mesh))
             {
@@ -309,6 +339,9 @@ public static partial class Commands
                 foreach (var s in mesh.Surfaces) DynamicSurfaces.Remove(s.Handle);
             }
             Players.Remove(id);
+            Terrains.Remove(id);
+            Spatial.Forget(id);
+            Md2Models.Remove(id);
         }
     }
 
@@ -357,7 +390,7 @@ public static partial class Commands
         ApplyCameraFogMain(NodeFor<Camera3D>(camera), st);
     });
 
-    public static void CameraFogColor(int camera, int red, int green, int blue) => Run(() =>
+    public static void CameraFogColor(int camera, float red, float green, float blue) => Run(() =>
     {
         var st = Cameras[camera];
         st.FogColor = Rgb(red, green, blue);
@@ -614,52 +647,33 @@ public static partial class Commands
             }
 
             triangles = 0;
-            foreach (var (id, node) in Nodes)
+            // Traverse enabled subtrees once. Parent-before-child order also
+            // propagates overlay membership after reparenting or camera changes.
+            Scene.CopyVisibleEntityWorlds(VisibleIds, VisibleWorlds);
+            drawGeneration++;
+            for (int i = 0; i < VisibleIds.Count; i++)
             {
-                if (!NodeSync.TryGetValue(id, out var sync))
-                    NodeSync[id] = sync = new NodeSyncState { LastVisible = node.Visible };
-
-                if (!sync.IsMesh && Meshes.TryGetValue(id, out var foundMesh))
-                {
-                    sync.IsMesh = true;
-                    sync.MeshRec = foundMesh;
-                }
-
-                int parentId = Scene.GetParent(id);
-                if (sync.CachedParentId != parentId)
-                {
-                    sync.CachedParentId = parentId;
-                    sync.CachedIsOrthoOverlay = IsOrthoOverlayEntity(id);
-                }
-
-                if (sync.IsMesh && sync.CachedIsOrthoOverlay)
-                {
-                    if (sync.LastVisible || !sync.Initialized)
-                    {
-                        node.Visible = false;
-                        sync.LastVisible = false;
-                        sync.Initialized = true;
-                    }
-                    continue;
-                }
-
-                bool visible = Scene.IsVisibleInHierarchy(id);
-                if (visible != sync.LastVisible || !sync.Initialized)
-                {
-                    node.Visible = visible;
-                    sync.LastVisible = visible;
-                }
-
-                if (!visible)
-                {
-                    sync.Initialized = true;
-                    continue;
-                }
-
-                var t = Scene.GetWorldTransform(id);
+                int id = VisibleIds[i];
+                if (!NodeSync.TryGetValue(id, out var sync)) continue;
+                int parent = Scene.GetParent(id);
+                sync.Overlay = (parent != 0 && NodeSync.TryGetValue(parent, out var ancestor) && ancestor.Overlay)
+                    || (Cameras.TryGetValue(id, out var camera) && camera.EverOrthoOverlay);
+                if (sync.IsPivot || (sync.Overlay && sync.Node is MeshInstance3D)) continue;
+                var node = sync.Node;
+                if (sync.MeshRec == null && node is MeshInstance3D) sync.MeshRec = Meshes.GetValueOrDefault(id);
+                if (sync.LastDraw == 0) node.Visible = true;
+                sync.LastDraw = drawGeneration;
+                drawing.Add(sync);
+                var t = VisibleWorlds[i];
                 Transform3D nextTransform;
                 if (sync.MeshRec is { } meshRec)
                 {
+                    // A hidden mesh keeps its CPU data dirty until first shown.
+                    if (meshRec.GeometryDirty || meshRec.MaterialDirty)
+                    {
+                        Game.ProfDirtyMeshes++;
+                        SyncMeshMain(meshRec);
+                    }
                     if (meshRec.Sprite != null)
                     {
                         var spriteMat = BuildSpriteWorldMatrix(meshRec.Sprite, ToNumMatrix(t), mainCamWorld);
@@ -683,6 +697,15 @@ public static partial class Commands
                 }
                 sync.Initialized = true;
             }
+
+            foreach (var sync in lastDrawn)
+            {
+                if (sync.Removed || sync.LastDraw == drawGeneration) continue;
+                sync.Node.Visible = false;
+                sync.LastDraw = 0;
+            }
+            lastDrawn.Clear();
+            (lastDrawn, drawing) = (drawing, lastDrawn);
 
             // Scene-tree Camera3Ds stay non-current; offscreen SubViewport cameras mirror _lastRendered3DCameraId.
             foreach (var (id, _) in Cameras)

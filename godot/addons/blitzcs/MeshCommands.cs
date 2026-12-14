@@ -73,6 +73,7 @@ internal sealed class BlitzMeshRecord
     public (NumVec3 Min, NumVec3 Max)? CullBox;
     public BlitzSpriteState? Sprite;
     public int PlaneSegments;
+    public AnimatedGeometry? AnimationStream;
     public bool GeometryDirty;
     public bool MaterialDirty;
     public bool ColorAlphaOnlyDirty;
@@ -100,6 +101,7 @@ public static partial class Commands
 
     private static void MarkMeshGeometryDirty(BlitzMeshRecord rec, bool collisionDirty = true)
     {
+        if (collisionDirty) rec.AnimationStream = null;
         if (!rec.GeometryDirty)
         {
             rec.GeometryDirty = true;
@@ -344,6 +346,40 @@ public static partial class Commands
                 s.Vertices[i] = v;
             }
             MarkSurfaceDirty(s);
+        }
+    });
+
+    public static int MeshesIntersect(int first, int second)
+    {
+        static Blitz3DCS.Engine.MeshIntersection Build(int mesh)
+        {
+            var result = new Blitz3DCS.Engine.MeshIntersection(Blitz3DCS.Engine.LegacyScene.Current.GetWorldTransform(mesh));
+            foreach (var surface in Meshes[mesh].Surfaces)
+            {
+                NumVec3 At(int i) => surface.Vertices[surface.Indices[i]].Pos;
+                for (int i = 0; i + 2 < surface.Indices.Count; i += 3)
+                    result.Add(At(i), At(i + 1), At(i + 2));
+            }
+            return result;
+        }
+        return Build(first).Intersects(Build(second)) ? 1 : 0;
+    }
+
+    public static void LightMesh(int mesh, float red, float green, float blue, float range = 0,
+        float x = 0, float y = 0, float z = 0) => Run(() =>
+    {
+        var light = new MeshLight(red, green, blue, range, x, y, z);
+        foreach (var surface in Meshes[mesh].Surfaces)
+        {
+            for (int i = 0; i < surface.Vertices.Count; i++)
+            {
+                var v = surface.Vertices[i];
+                var c = v.Color;
+                var color = light.Apply(v.Pos, v.Normal, new(c.R, c.G, c.B, c.A));
+                v.Color = new Godot.Color(color.X, color.Y, color.Z, color.W);
+                surface.Vertices[i] = v;
+            }
+            MarkSurfaceDirty(surface);
         }
     });
 
@@ -788,6 +824,7 @@ public static partial class Commands
     {
         if (!rec.GeometryDirty && !rec.MaterialDirty) return;
         if (!Meshes.ContainsKey(rec.EntityId)) return;
+        if (!Scene.IsVisibleInHierarchy(rec.EntityId)) return;
         if (IsOrthoOverlayEntity(rec.EntityId))
         {
             // Ortho overlay entities are projected directly by RenderOrthoOverlayPassMain,
@@ -810,6 +847,15 @@ public static partial class Commands
 
         if (!rec.GeometryDirty && !rec.MaterialDirty)
             return;
+
+        if (rec.GeometryDirty && !rec.MaterialDirty && rec.OwnsUniqueMesh &&
+            rec.AnimationStream is { } animation && meshInstance.Mesh is ArrayMesh dynamicMesh &&
+            animation.Update(dynamicMesh))
+        {
+            Game.ProfAnimationUploads++;
+            rec.GeometryDirty = false;
+            return;
+        }
 
         // Group non-empty surfaces by identical BlitzMaterial so models with >256 triangle groups
         // (Godot's RenderingServer::MAX_MESH_SURFACES limit) collapse cleanly and draw faster.
@@ -885,6 +931,7 @@ public static partial class Commands
         if (reuseSingleMesh)
         {
             primaryMesh = (ArrayMesh)meshInstance.Mesh;
+            primaryMesh.CustomAabb = default;
             primaryMesh.ClearSurfaces();
         }
         else
@@ -906,6 +953,8 @@ public static partial class Commands
         bool reuseMaterials = !rec.MaterialDirty && rec.CachedMaterials != null && rec.CachedMaterials.Count == buckets.Count;
         bool materialsShared = reuseMaterials && !rec.MaterialsExclusive;
         var nextMaterials = reuseMaterials ? rec.CachedMaterials! : new List<Material>(buckets.Count);
+        var stream = Players.ContainsKey(rec.EntityId) && buckets.Count is > 0 and <= MaxSurfacesPerArrayMesh
+            ? new AnimatedGeometry() : null;
         ArrayMesh currentMesh = primaryMesh;
         int surfacesInCurrent = 0;
         int totalMeshTris = 0;
@@ -965,18 +1014,12 @@ public static partial class Commands
                 surf.Dirty = false;
             }
 
-            if (anyZeroNormal)
+            if (stream != null)
             {
-                var smooth = new Vector3[totalVerts];
-                for (int i = 0; i + 2 < iCursor; i += 3)
-                {
-                    int ia = idxArr[i], ib = idxArr[i + 1], ic = idxArr[i + 2];
-                    var n = (pts[ic] - pts[ia]).Cross(pts[ib] - pts[ia]);
-                    smooth[ia] += n; smooth[ib] += n; smooth[ic] += n;
-                }
-                for (int i = 0; i < totalVerts; i++)
-                    if (norms[i].IsZeroApprox()) norms[i] = smooth[i].IsZeroApprox() ? Vector3.Up : smooth[i].Normalized();
+                stream.Compact(group, idxArr, ref pts, ref norms, ref uv0, ref uv1, ref cols);
+                totalVerts = pts.Length;
             }
+            if (anyZeroNormal) AnimatedGeometry.SmoothMissing(pts, norms, idxArr, new Vector3[totalVerts]);
 
             using var arrays = new Godot.Collections.Array();
             arrays.Resize((int)Mesh.ArrayType.Max);
@@ -986,7 +1029,9 @@ public static partial class Commands
             arrays[(int)Mesh.ArrayType.TexUV2] = uv1;
             arrays[(int)Mesh.ArrayType.Color] = cols;
             arrays[(int)Mesh.ArrayType.Index] = idxArr;
-            currentMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+            currentMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays,
+                flags: stream == null ? 0 : Mesh.ArrayFormat.FlagUseDynamicUpdate);
+            if (stream != null && !AnimatedGeometry.Supports(currentMesh, b, totalVerts)) stream = null;
             Material surfaceMat;
             if (reuseMaterials && GodotObject.IsInstanceValid(nextMaterials[b]))
             {
@@ -1017,6 +1062,7 @@ public static partial class Commands
         rec.MaterialsExclusive = !materialsShared;
         meshInstance.MaterialOverride = null;
         rec.CachedMaterials = nextMaterials;
+        rec.AnimationStream = stream;
         rec.CachedTriCount = totalMeshTris;
         rec.GeometryDirty = false;
         rec.MaterialDirty = false;

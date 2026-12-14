@@ -41,6 +41,9 @@ public static partial class Commands
 
         switch (e)
         {
+            case InputEventJoypadButton or InputEventJoypadMotion:
+                PadEvent(e);
+                break;
             case InputEventKey keyEvent:
                 if (keyEvent.Echo) return;
                 var dik = InMapKeyToDik(keyEvent);

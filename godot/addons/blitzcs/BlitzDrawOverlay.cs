@@ -380,13 +380,13 @@ public static partial class Commands
     private static SubViewport? _scratchVp;
     private static Camera3D? _scratchCam;
 
-    internal static BlitzPixelBuffer RegisterBuffer(int width, int height, byte[]? rgba = null, bool hasSourceAlpha = false, bool colorKeyEnabled = false, bool generateMipmaps = false)
+    internal static BlitzPixelBuffer RegisterBuffer(int width, int height, byte[]? rgba = null, bool hasSourceAlpha = false, bool colorKeyEnabled = false, bool generateMipmaps = false, bool expose = true)
     {
         lock (_drawLock)
         {
             int handle = _nextBufferHandle++;
             var buf = new BlitzPixelBuffer(handle, width, height, rgba, hasSourceAlpha, colorKeyEnabled, generateMipmaps);
-            _buffers[handle] = buf;
+            if (expose) _buffers[handle] = buf;
             return buf;
         }
     }
@@ -806,6 +806,27 @@ public static partial class Commands
         }
     }
 
+    private static bool? imageFilter;
+    public static void TFormFilter(int enable) => imageFilter = enable != 0;
+
+    public static void TFormImage(int image, float a, float b, float c, float d)
+    {
+        BlitzImageRecord? state;
+        lock (_drawLock) _drawImages.TryGetValue(image, out state);
+        if (state == null) return;
+        var matrix = new Blitz3DCS.Engine.ImageTransform(state.Width, state.Height, state.HandleX, state.HandleY, a, b, c, d);
+        foreach (var frame in state.Frames)
+        {
+            var pixels = matrix.Apply(frame.Rgba, imageFilter ?? true, frame.MaskR, frame.MaskG,
+                frame.MaskB, frame.HasSourceAlpha ? (byte)0 : (byte)255);
+            frame.ReplacePixels(matrix.Width, matrix.Height, pixels, frame.HasSourceAlpha);
+        }
+        state.Width = matrix.Width;
+        state.Height = matrix.Height;
+        state.HandleX = matrix.HandleX;
+        state.HandleY = matrix.HandleY;
+    }
+
     public static void ResizeImage(int image, float newWidth, float newHeight)
     {
         int w = Math.Max(1, (int)MathF.Round(MathF.Abs(newWidth)));
@@ -814,6 +835,11 @@ public static partial class Commands
         BlitzImageRecord? rec;
         lock (_drawLock) _drawImages.TryGetValue(image, out rec);
         if (rec == null) return;
+        if (imageFilter.HasValue)
+        {
+            TFormImage(image, newWidth / rec.Width, 0, 0, newHeight / rec.Height);
+            return;
+        }
         float sx = (float)w / Math.Max(1, rec.Width);
         float sy = (float)h / Math.Max(1, rec.Height);
         foreach (var frame in rec.Frames)
@@ -840,6 +866,12 @@ public static partial class Commands
 
     public static void RotateImage(int image, float angle)
     {
+        if (imageFilter.HasValue)
+        {
+            var (sin, cos) = float.SinCosPi(angle / 180f);
+            TFormImage(image, cos, -sin, sin, cos);
+            return;
+        }
         BlitzImageRecord? rec;
         lock (_drawLock) _drawImages.TryGetValue(image, out rec);
         if (rec == null) return;
@@ -1314,6 +1346,7 @@ public static partial class Commands
 
     internal static void ResetDraw()
     {
+        imageFilter = null;
         var toDispose = new List<BlitzImageRecord>();
         var snapshots = new List<BlitzPixelBuffer>();
 

@@ -17,7 +17,7 @@ internal static class BasicProgram
         var functions = new Dictionary<string, ExternalFunction>(StringComparer.OrdinalIgnoreCase);
         Type[] providers = [typeof(LegacyScene), typeof(LegacyMath), typeof(LegacyStrings),
             typeof(LegacyBanks), typeof(LegacyDiagnostics), typeof(LegacyCompression), typeof(LegacyZip),
-            typeof(LegacyErrors), typeof(FSOUND), typeof(LegacyStreams), typeof(LegacySystem), typeof(Commands)];
+            typeof(LegacyErrors), typeof(FSOUND), typeof(LegacyStreams), typeof(LegacySystem), typeof(ConsoleCommands), typeof(Commands)];
         foreach (var provider in providers)
         {
             // Godot loads the project from bytes to support script reload. Resolve a
@@ -34,7 +34,8 @@ internal static class BasicProgram
             foreach (var method in owner.GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly))
             {
                 if (method.IsSpecialName || method.IsGenericMethod) continue;
-                if (provider == typeof(LegacyStreams) && (method.Name.Contains("TCP", StringComparison.Ordinal) ||
+                if (provider == typeof(LegacyStreams) && (method.Name is "OpenTCPStream" or "CloseTCPStream" or
+                    "CreateTCPServer" or "CloseTCPServer" or "CreateUDPStream" or "CloseUDPStream" ||
                     method.GetParameters().Any(p => p.Name == "path"))) continue;
                 if (provider == typeof(LegacyZip) && method.Name is ("ZlibWapi_UnzOpen" or "ZlibWapi_UnzClose" or "ZlibWapi_ZipOpen" or "ZlibWapi_ZipClose")) continue;
                 if (provider == typeof(LegacyErrors) && method.Name != nameof(LegacyErrors.ErrorLog)) continue;
@@ -55,6 +56,30 @@ internal static class BasicProgram
             }
         }
         return new ExternalFunctionRegistry(functions.Values);
+    }
+
+    // Export exactly the callable registry, including optional arguments from CLR metadata.
+    internal static void WriteCatalog(string file, string directory)
+    {
+        var metadata = new AssemblyLoadContext("BlitzCS catalog", isCollectible: true);
+        var host = AssemblyLoadContext.GetLoadContext(typeof(Commands).Assembly)!;
+        metadata.Resolving += (_, name) => host.LoadFromAssemblyName(name);
+        try
+        {
+            var functions = Registry(metadata, directory).Functions.OrderBy(f => f.Name, StringComparer.Ordinal)
+                .Select(f => new
+                {
+                    name = f.Name,
+                    parameters = f.Signature.ParameterTypes.Select(t => t.ToString()),
+                    returnType = f.Signature.ReturnType.ToString(),
+                    defaults = f.Method.GetParameters().Where(p => p.IsOptional).Select(p => p.DefaultValue ?? ""),
+                    provider = f.Method.DeclaringType!.FullName
+                });
+            using var output = new FileStream(file, FileMode.CreateNew, FileAccess.Write);
+            System.Text.Json.JsonSerializer.Serialize(output, new { functions },
+                new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+        }
+        finally { metadata.Unload(); }
     }
 
     // Compile only. The editor never invokes the user's code.

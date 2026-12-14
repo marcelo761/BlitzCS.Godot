@@ -29,6 +29,8 @@ run_test() {
 
 dotnet build BlitzHost.sln --nologo
 run_test "BlitzCS editor plugin ready" --editor --quit-after 5
+run_test "BlitzCS command catalog written" -- "--blitz-catalog=$testdir/catalog.json"
+python3 "$blitzcs/scripts/command-parity.py" "$testdir/catalog.json" --output "$repo/artifacts/parity.json"
 run_test "4 flips, 2 sources" -- --blitz-limit=4
 run_test "42" -- "--blitz-main=$blitzcs/samples/Hybrid/answer.bb"
 run_test "120 flips, 1 sources" -- "--blitz-main=$blitzcs/samples/ModernRuntime/cube.bb"
@@ -45,6 +47,19 @@ cmp blitzcs.cfg "$testdir/good.cfg"
 run_test 'Godot runtime checks passed' --
 grep -F "3 flips, 2 sources" "$testdir/log"
 run_test 'Godot compat checks passed' -- "--blitz-main=$game/compat.bb"
+run_test 'Godot command parity checks passed' -- "--blitz-main=$game/parity.bb"
+run_test "Godot texture lifetime checks passed" -- "--blitz-main=$game/texture_lifetime.bb" --blitz-memdiag
+before=$(sed -nE 's/.*label=flip200 .* bufs=([0-9]+).*/\1/p' "$testdir/log")
+after=$(sed -nE 's/.*label=flip400 .* bufs=([0-9]+).*/\1/p' "$testdir/log")
+if [[ -z "$before" || "$before" != "$after" ]]; then
+    cat "$testdir/log"
+    echo "Model cycles changed the buffer count from $before to $after" >&2
+    exit 1
+fi
+if command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null; then
+    ffmpeg -v error -f lavfi -i color=c=red:s=16x12:r=4 -t 5 -c:v rawvideo -pix_fmt bgr24 "$game/movie.avi"
+    run_test 'Godot movie checks passed' -- "--blitz-main=$game/movie.bb"
+fi
 if command -v gamescope >/dev/null 2>&1 && python3 -c "import PIL" >/dev/null 2>&1; then
     # Runs on an isolated headless gamescope display, never on the desktop session.
     gpu_test() {
@@ -65,6 +80,8 @@ if command -v gamescope >/dev/null 2>&1 && python3 -c "import PIL" >/dev/null 2>
         "--blitz-telemetry=$testdir/stability/telemetry.csv" \
         "--blitz-dump-frames=$testdir/stability/frame:1:80"
     python3 "$repo/tests/verify_frame_stability.py" "$testdir/stability/telemetry.csv" "$testdir/stability"
+    gpu_test 'Godot animated mesh checks passed' 60 "--blitz-main=$game/animated_gpu.bb" --blitz-profile
+    grep -Eq 'animUploads=[1-9]|animUploads=0\.[1-9]' "$testdir/log"
     gpu_test 'Godot GPU copy checks passed' 60 "--blitz-main=$game/gpu_copy.bb"
     gpu_test 'Godot vsync checks passed' 0 "--blitz-main=$game/vsync.bb"
 elif [[ ${BLITZ_TEST_GPU:-0} == 1 ]]; then

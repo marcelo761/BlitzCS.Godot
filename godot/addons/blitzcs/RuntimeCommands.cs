@@ -5,6 +5,8 @@ namespace BlitzCS.GodotHost;
 public static partial class Commands
 {
     private static readonly HashSet<int> Files = [];
+    private static readonly HashSet<int> TcpServers = [];
+    private static readonly HashSet<int> UdpStreams = [];
     private static readonly HashSet<int> TcpStreams = [];
     private static readonly HashSet<int> Directories = [];
     private static readonly HashSet<int> Timers = [];
@@ -30,6 +32,21 @@ public static partial class Commands
     {
         LegacyStreams.CloseFile(file);
         Files.Remove(file);
+    }
+
+    public static int CreateUDPStream(int port = 0) => Track(LegacyStreams.CreateUDPStream(port), UdpStreams);
+    public static void CloseUDPStream(int stream)
+    {
+        LegacyStreams.CloseUDPStream(stream);
+        UdpStreams.Remove(stream);
+    }
+
+    // An accepted socket is owned by its server, which closes it on session reset.
+    public static int CreateTCPServer(int port) => Track(LegacyStreams.CreateTCPServer(port), TcpServers);
+    public static void CloseTCPServer(int server)
+    {
+        LegacyStreams.CloseTCPServer(server);
+        TcpServers.Remove(server);
     }
 
     public static int OpenTCPStream(string host, int port, int localPort = 0) =>
@@ -103,6 +120,12 @@ public static partial class Commands
         foreach (var handle in UnzipArchives) LegacyZip.ZlibWapi_UnzClose(handle);
         foreach (var handle in ZipWriters) LegacyZip.ZlibWapi_ZipClose(handle, "");
         Files.Clear();
+        foreach (var handle in TcpServers) LegacyStreams.CloseTCPServer(handle);
+        foreach (var handle in UdpStreams) LegacyStreams.CloseUDPStream(handle);
+        LegacyStreams.TCPTimeouts(10000, 0);
+        LegacyStreams.UDPTimeouts(0);
+        TcpServers.Clear();
+        UdpStreams.Clear();
         TcpStreams.Clear();
         Directories.Clear();
         Timers.Clear();

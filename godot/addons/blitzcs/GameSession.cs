@@ -25,7 +25,7 @@ internal sealed class GameSession(BlitzGame host, string source, string director
     private ExceptionDispatchInfo? failure;
     internal int Flips, Sources, Bindings;
     internal int ProfInvokes, ProfTicks, ProfYieldBudget, ProfYieldIdle;
-    internal int ProfDirtyMeshes, ProfSkinRefreshes, ProfCopyRectCount;
+    internal int ProfAnimationUploads, ProfDirtyMeshes, ProfSkinRefreshes, ProfCopyRectCount;
     internal double ProfRenderWorldMs, ProfSyncMeshMs, ProfNodeSyncMs, ProfOrthoMs;
     internal double ProfCopyRectMs, ProfForceDrawMs, ProfReadbackMs, ProfPresentMs, ProfUpdateWorldMs;
     internal double ProfPumpMainMs, ProfWorkerWaitMs;

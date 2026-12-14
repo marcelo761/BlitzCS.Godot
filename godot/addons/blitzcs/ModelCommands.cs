@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using Blitz3DCS.Engine;
 using Blitz3DCS.Runtime;
 using Godot;
@@ -80,12 +81,16 @@ public static partial class Commands
             using var raw = Draw_TryLoadRawImageMain(local);
             if (raw == null || raw.GetWidth() <= 0 || raw.GetHeight() <= 0) continue;
             int w = raw.GetWidth(), h = raw.GetHeight();
-            bool hasAlpha = (b3dTex.Flags & 2) != 0 || raw.DetectAlpha() != Godot.Image.AlphaMode.None;
-            bool masked = (b3dTex.Flags & 4) != 0;
-            bool mipmaps = (b3dTex.Flags & 8) != 0;
+            int flags = Filters.Apply(name, b3dTex.Flags);
+            bool hasAlpha = (flags & 2) != 0 || raw.DetectAlpha() != Godot.Image.AlphaMode.None;
+            bool masked = (flags & 4) != 0;
+            bool mipmaps = (flags & 8) != 0;
             raw.Convert(Godot.Image.Format.Rgba8);
-            var buf = RegisterBuffer(w, h, raw.GetData(), hasSourceAlpha: hasAlpha, colorKeyEnabled: masked, generateMipmaps: mipmaps);
-            var tr = new BlitzTextureRecord(name, b3dTex.Flags, [buf])
+            // Embedded textures belong to the model. Only a BASIC handle returned by
+            // GetBrushTexture should keep their pixels alive after the last model goes away.
+            var buf = RegisterBuffer(w, h, raw.GetData(), hasSourceAlpha: hasAlpha,
+                colorKeyEnabled: masked, generateMipmaps: mipmaps, expose: false);
+            var tr = new BlitzTextureRecord(name, flags, [buf])
             {
                 Blend = b3dTex.Blend,
                 OffsetU = b3dTex.Position.X,
@@ -145,7 +150,8 @@ public static partial class Commands
                 int count = source.Vertices.Count;
                 if (!skins.TryGetValue(node.Source, out var skin))
                     skins.Add(node.Source, skin = new B3dSkinningBuffer(pose, node.Source));
-                if (!scratch.TryGetValue(node.Source, out var buf) || buf.Pos.Length != count)
+                var initialize = !scratch.TryGetValue(node.Source, out var buf) || buf.Pos.Length != count;
+                if (initialize)
                     scratch[node.Source] = buf = (new B3dVector3[count], new B3dVector3[count], new BlitzVertex[count]);
                 var positions = buf.Pos;
                 var normals = buf.Norm;
@@ -154,13 +160,19 @@ public static partial class Commands
 
                 for (int i = 0; i < count; i++)
                 {
-                    var v = source.Vertices[i];
                     var p = positions[i];
                     var n = normals[i];
                     Vec pt = Vec.Transform(new Vec(p.X, p.Y, p.Z), node.ModelMatrix);
                     Vec dir = Vec.TransformNormal(new Vec(n.X, n.Y, n.Z), normalMatrix);
                     if (dir.LengthSquared() > 1e-12f) dir = Vec.Normalize(dir);
                     else dir = Vec.Zero;
+                    if (!initialize)
+                    {
+                        verts[i].Pos = pt;
+                        verts[i].Normal = dir;
+                        continue;
+                    }
+                    var v = source.Vertices[i];
                     var col = v.Color is { } c ? new Godot.Color(c.R, c.G, c.B, c.A) : Colors.White;
                     Vector2 uv0 = v.TextureCoordinates.Count > 0 && v.TextureCoordinates[0] is [var u0, var t0, ..] ? new Vector2(u0, t0) : Vector2.Zero;
                     Vector2 uv1 = v.TextureCoordinates.Count > 1 && v.TextureCoordinates[1] is [var u1, var t1, ..] ? new Vector2(u1, t1) : uv0;
@@ -190,7 +202,7 @@ public static partial class Commands
                         surf = rec.Surfaces[surfaceCursor];
                         if (surf.Vertices.Count == count)
                         {
-                            for (int vi = 0; vi < count; vi++) surf.Vertices[vi] = verts[vi];
+                            verts.AsSpan().CopyTo(CollectionsMarshal.AsSpan(surf.Vertices));
                         }
                         else
                         {
@@ -226,8 +238,10 @@ public static partial class Commands
             player.Playback.Update(elapsed);
             player.Refresh(id);
         }
+        UpdateMd2(elapsed);
         SyncDirtyCollisions();
         LegacyScene.UpdateWorld(elapsed);
+        if (Spatial.Active) Run(UpdateSpatialMain);
         Game.ProfUpdateWorldMs += System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
     }
 

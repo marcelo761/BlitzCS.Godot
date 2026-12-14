@@ -84,6 +84,13 @@ public partial class BlitzGame : Node3D
     {
         try
         {
+            if (OS.HasFeature("editor") && Argument("--blitz-catalog=") is { } catalog)
+            {
+                BasicProgram.WriteCatalog(Resolve(catalog), BuildDirectory);
+                GD.Print("BlitzCS command catalog written.");
+                Finish(0);
+                return;
+            }
             if (Argument("--blitz-import=") is { } import)
             {
                 Import(import);
@@ -123,6 +130,7 @@ public partial class BlitzGame : Node3D
             var game = new GameSession(this, path, BuildDirectory, compiled != null);
             session = game;
             Commands.Active = game;
+            Commands.ConnectPads();
             LegacyScene.Current = new SceneGraph();
             startTimestamp = Stopwatch.GetTimestamp();
             if (dumpPrefix != null || dumpTriggerPath != null || telemetryPath != null)
@@ -423,6 +431,7 @@ public partial class BlitzGame : Node3D
     {
         FlushDiagnosticsSync();
         if (session is not { } game) return;
+        Commands.DisconnectPads();
         game.Stop();
         game.Dispose();
         session = null;

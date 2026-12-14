@@ -20,6 +20,7 @@ internal sealed class BlitzTextureRecord
     public float ScaleU { get; set; } = 1f;
     public float ScaleV { get; set; } = 1f;
     public float Angle { get; set; }
+    public int PublicHandles;
     public BlitzPixelBuffer[] Frames { get; }
     public int Width => Frames[0].Width;
     public int Height => Frames[0].Height;
@@ -255,14 +256,20 @@ public static partial class Commands
         var rec = new BlitzTextureRecord("", flags, buffers);
         lock (_texLock)
         {
+            rec.PublicHandles++;
             Textures.Add(++nextTexture, rec);
             return nextTexture;
         }
     }
 
+    private static readonly Blitz3DCS.Engine.TextureFilters Filters = new();
+    public static void TextureFilter(string match, int flags = 0) => Run(() => Filters.Add(match, flags));
+    public static void ClearTextureFilters() => Run(Filters.Clear);
+
     public static int LoadTexture(string file, int flags = 1) => Call(() =>
     {
         if (string.IsNullOrWhiteSpace(file)) return 0;
+        flags = Filters.Apply(file, flags);
         string path = PathFor(file);
         using var raw = Draw_TryLoadRawImageMain(path);
         if (raw == null || raw.GetWidth() <= 0 || raw.GetHeight() <= 0) return 0;
@@ -275,6 +282,7 @@ public static partial class Commands
         var rec = new BlitzTextureRecord(file, flags, [buf]);
         lock (_texLock)
         {
+            rec.PublicHandles++;
             Textures.Add(++nextTexture, rec);
             return nextTexture;
         }
@@ -283,6 +291,7 @@ public static partial class Commands
     public static int LoadAnimTexture(string file, int flags, int frameWidth, int frameHeight, int first, int count) => Call(() =>
     {
         if (string.IsNullOrWhiteSpace(file) || frameWidth <= 0 || frameHeight <= 0 || first < 0 || count <= 0) return 0;
+        flags = Filters.Apply(file, flags);
         string path = PathFor(file);
         using var raw = Draw_TryLoadRawImageMain(path);
         if (raw == null || raw.GetWidth() <= 0 || raw.GetHeight() <= 0) return 0;
@@ -307,6 +316,7 @@ public static partial class Commands
         var rec = new BlitzTextureRecord(file, flags, frames);
         lock (_texLock)
         {
+            rec.PublicHandles++;
             Textures.Add(++nextTexture, rec);
             return nextTexture;
         }
@@ -318,10 +328,9 @@ public static partial class Commands
         BlitzTextureRecord? removed;
         lock (_texLock)
         {
-            if (!Textures.Remove(texture, out removed)) return;
+            if (!Textures.Remove(texture, out removed) || --removed.PublicHandles != 0) return;
+            foreach (var f in removed.Frames) UnregisterBuffer(f.Handle);
         }
-        foreach (var f in removed.Frames)
-            UnregisterBuffer(f.Handle);
     }
 
     public static int TextureWidth(int texture) { lock (_texLock) return Textures.TryGetValue(texture, out var t) ? t.Width : 0; }
@@ -450,6 +459,11 @@ public static partial class Commands
         if (tex == null) return 0;
         lock (_texLock)
         {
+            if (tex.PublicHandles++ == 0)
+            {
+                lock (_drawLock)
+                    foreach (var frame in tex.Frames) _buffers[frame.Handle] = frame;
+            }
             Textures.Add(++nextTexture, tex);
             return nextTexture;
         }
@@ -520,9 +534,16 @@ public static partial class Commands
     {
         lock (_texLock)
         {
-            foreach (var tex in Textures.Values)
+            foreach (var tex in Textures.Values.Distinct())
+            {
+                tex.PublicHandles = 0;
                 foreach (var f in tex.Frames)
+                {
                     f.DisposeTextures();
+                    UnregisterBuffer(f.Handle);
+                }
+            }
+            Filters.Reset();
             Textures.Clear();
         }
         Brushes.Clear();

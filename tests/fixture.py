@@ -32,3 +32,22 @@ if len(sys.argv) >= 3:
         "xcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwCpRRRX4ef0gf/Z"
     )
     Path(sys.argv[2]).write_bytes(tiny_jpg)
+
+    # A material-owned image must not be pinned in the BASIC buffer table.
+    texture = chunk("TEXS", b"GFX/tiny.dc\0" + pack("<ii5f", 1, 2, 0, 0, 1, 1, 0))
+    brush = chunk("BRUS", pack("<i", 1) + b"test\0" + pack("<5fiii", 1, 1, 1, 1, 0, 1, 0, 0))
+    textured_mesh = chunk("MESH", pack("<i", 0) + vertices + chunk("TRIS", pack("<4i", 0, 0, 1, 2)))
+    textured_node = chunk("NODE", header + textured_mesh)
+    Path(sys.argv[1]).with_name("textured.b3d").write_bytes(
+        chunk("BB3D", pack("<i", 1) + texture + brush + textured_node))
+
+# Two raw MD2 frames with one triangle. Model X maps to Blitz +Z.
+def md2_frame(delta):
+    return pack("<6f16s12B", 1, 1, 1, 0, delta, 0, b"test",
+                0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0)
+
+
+md2 = (pack("<17i", 0x32504449, 8, 16, 16, 52, 0, 3, 3, 1, 0, 2, 68, 68, 80, 92, 196, 196)
+       + pack("<6h6H", 0, 0, 16, 0, 0, 16, 0, 1, 2, 0, 1, 2)
+       + md2_frame(0) + md2_frame(4))
+Path(sys.argv[1]).with_suffix(".md2").write_bytes(md2)

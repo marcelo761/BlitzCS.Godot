@@ -59,6 +59,7 @@ public static partial class Commands
 
         public int Id { get; }
         public int SoundId { get; }
+        public float BaseVolume = 1, BasePitch = 1;
         public AudioStreamPlayer Player { get; }
         public int NativeSampleRate { get; }
         public _AudioPanBus? PanBus { get; set; }
@@ -330,7 +331,7 @@ public static partial class Commands
 
             if (_audioChannels.TryGetValue(channel, out var ch) && GodotObject.IsInstanceValid(ch.Player))
             {
-                ch.Player.PitchScale = _AudioComputePitchScale(pitch, ch.NativeSampleRate);
+                ch.Player.PitchScale = ch.BasePitch = _AudioComputePitchScale(pitch, ch.NativeSampleRate);
             }
         });
     }
@@ -349,6 +350,7 @@ public static partial class Commands
 
             if (_audioChannels.TryGetValue(channel, out var ch) && GodotObject.IsInstanceValid(ch.Player))
             {
+                ch.BaseVolume = clamped;
                 ch.Player.VolumeDb = _AudioVolumeToDb(clamped);
             }
         });
@@ -448,7 +450,8 @@ public static partial class Commands
             player.Bus = panBus.Name;
         }
 
-        var channel = new _AudioChannel(channelId, soundId, player, nativeSampleRate, panBus);
+        var channel = new _AudioChannel(channelId, soundId, player, nativeSampleRate, panBus)
+        { BaseVolume = volume, BasePitch = player.PitchScale };
         _audioChannels[channelId] = channel;
 
         player.Finished += () => _AudioOnPlayerFinished(channelId, player);

@@ -10,13 +10,14 @@ namespace BlitzCS.GodotHost;
 
 public static partial class Commands
 {
-    private sealed class BlitzMovieState : IDisposable
+    private sealed class BlitzMovieState : Blitz3DCS.Engine.IMovieFrames
     {
         private readonly string _path;
         private readonly double _ticksPerFrame;
         private Process? _decoder;
         private int _frame = -1;
         private bool _playing;
+        public bool Playing => _playing;
         private long _startTicks;
         private long _pausedOffsetTicks;
 
@@ -93,6 +94,7 @@ public static partial class Commands
                 _pausedOffsetTicks = 0;
                 return DecodeTo(0);
             }
+            _playing = false;
             return false;
         }
 
@@ -147,6 +149,35 @@ public static partial class Commands
     }
 
     private static BlitzMovieState? _activeMovie;
+
+    private static readonly Blitz3DCS.Engine.MovieHandles Movies = new(
+        (w, h) =>
+        {
+            int image = CreateImage(w, h);
+            if (image != 0) HandleImage(image, 0, 0);
+            return image;
+        }, FreeImage,
+        (image, pixels) =>
+        {
+            var buffer = _buffers[ImageBuffer(image, 0)];
+            pixels.CopyTo(buffer.Rgba, 0);
+            buffer.Dirty = true;
+        }, (image, x, y) => DrawBlock(image, x, y));
+
+    public static int OpenMovie(string file)
+    {
+        if (string.IsNullOrWhiteSpace(file)) return 0;
+        try { return Movies.Open(new BlitzMovieState(PathFor(file))); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception or JsonException)
+        { return 0; }
+    }
+
+    public static int MovieWidth(int movie) => Movies.Width(movie);
+    public static int MovieHeight(int movie) => Movies.Height(movie);
+    public static int MoviePlaying(int movie) => Movies.Playing(movie);
+    public static int DrawMovie(int movie, int x = 0, int y = 0, int width = -1, int height = -1) =>
+        Movies.Draw(movie, x, y, width, height);
+    public static void CloseMovie(int movie) => Movies.Close(movie);
 
     public static int BlitzMovie_Open(string file)
     {
@@ -216,5 +247,9 @@ public static partial class Commands
         }
     }
 
-    private static void ResetMovies() => BlitzMovie_Close();
+    private static void ResetMovies()
+    {
+        Movies.Clear();
+        BlitzMovie_Close();
+    }
 }
