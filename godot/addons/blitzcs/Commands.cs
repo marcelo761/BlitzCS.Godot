@@ -91,7 +91,11 @@ public static partial class Commands
             anonAfter = ReadProcStatusKib("RssAnon:");
         }
         int bufCount, imgCount, pendFree, actFree, transPend, transAct;
-        long bufBytes = 0, imageBytes = 0;
+        long bufBytes = 0, imageBytes = 0, privatePixels = 0;
+        // Include material frames with no BASIC handle without triggering GPU readback.
+        var materialFrames = Meshes.Values.SelectMany(m => m.Surfaces.Select(s => s.Material).Append(m.EntityMaterial))
+            .Concat(Brushes.Values).SelectMany(m => m.Layers).Where(l => l.Texture != null)
+            .SelectMany(l => l.Texture!.Frames).Distinct();
         lock (_drawLock)
         {
             bufCount = _buffers.Count;
@@ -102,14 +106,16 @@ public static partial class Commands
             actFree = _drawActiveFree.Count;
             transPend = _transientPendingFree.Count;
             transAct = _transientActiveFree.Count;
-            foreach (var b in _buffers.Values) bufBytes += b.Rgba.Length;
+            foreach (var b in _buffers.Values) bufBytes += b.ResidentBytes;
+            foreach (var frame in materialFrames)
+                if (!_buffers.ContainsKey(frame.Handle)) privatePixels += frame.ResidentBytes;
         }
         double gdObjs = Performance.GetMonitor(Performance.Monitor.ObjectCount);
         double gdNodes = Performance.GetMonitor(Performance.Monitor.ObjectNodeCount);
         double gdRes = Performance.GetMonitor(Performance.Monitor.ObjectResourceCount);
         double gdOrphans = Performance.GetMonitor(Performance.Monitor.ObjectOrphanNodeCount);
         GD.Print(string.Create(CultureInfo.InvariantCulture,
-            $"[BLITZ_MEMDIAG] label={label} flip={Game.Flips} has3D={LastPresentedHas3D} rssMiB={rssBefore / 1024.0:F0}->{rssAfter / 1024.0:F0} {(OperatingSystem.IsLinux() ? "anonMiB" : "privateMiB")}={anonBefore / 1024.0:F0}->{anonAfter / 1024.0:F0} gcMiB={gcBefore}->{gcAfter} nodes={Nodes.Count} meshes={Meshes.Count} surfs={DynamicSurfaces.Count} tex={Textures.Count} brushes={Brushes.Count} bufs={bufCount}({bufBytes / (1024 * 1024)}MiB) imgs={imgCount} imageMiB={imageBytes / (1024 * 1024)} freeQ={pendFree}/{actFree}/{transPend}/{transAct} players={Players.Count} gdObj={gdObjs:F0} gdNode={gdNodes:F0} gdRes={gdRes:F0} gdOrphan={gdOrphans:F0}"));
+            $"[BLITZ_MEMDIAG] label={label} flip={Game.Flips} has3D={LastPresentedHas3D} rssMiB={rssBefore / 1024.0:F0}->{rssAfter / 1024.0:F0} {(OperatingSystem.IsLinux() ? "anonMiB" : "privateMiB")}={anonBefore / 1024.0:F0}->{anonAfter / 1024.0:F0} gcMiB={gcBefore}->{gcAfter} nodes={Nodes.Count} meshes={Meshes.Count} surfs={DynamicSurfaces.Count} tex={Textures.Count} brushes={Brushes.Count} bufs={bufCount}({bufBytes / (1024 * 1024)}MiB) materialOnlyMiB={privatePixels / (1024 * 1024)} imgs={imgCount} imageMiB={imageBytes / (1024 * 1024)} freeQ={pendFree}/{actFree}/{transPend}/{transAct} players={Players.Count} gdObj={gdObjs:F0} gdNode={gdNodes:F0} gdRes={gdRes:F0} gdOrphan={gdOrphans:F0}"));
     }
 
     private static void ProfileRecordFlipMain(double presMs)

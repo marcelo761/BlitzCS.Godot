@@ -159,6 +159,9 @@ public static partial class Commands
     public static void EndGraphics() => Run(ResetScene);
     public static void ClearWorld(int entities = 1, int brushes = 1, int textures = 1) => Run(() =>
     {
+        // Let Godot retire queued nodes before reclaiming a large level's arrays.
+        if (entities != 0 && textures != 0 && Nodes.Count >= 4096 && GC.GetTotalMemory(false) >= (512L << 20))
+            Game.LevelCleanupTicks = 3;
         if (entities != 0) ClearNodes();
         if (brushes != 0) Brushes.Clear();
         if (textures != 0)
@@ -185,6 +188,7 @@ public static partial class Commands
 
     private static void ClearNodes()
     {
+        ModelImages.Clear();
         Scene.ClearEntities();
         _collisionSelectionVersion = -1;
         foreach (var node in Nodes.Values)

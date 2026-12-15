@@ -25,6 +25,7 @@ internal sealed class GameSession(BlitzGame host, string source, string director
     private bool nextFrame;
     private bool resume;
     private ExceptionDispatchInfo? failure;
+    internal int LevelCleanupTicks;
     internal int Flips, Sources, Bindings;
     internal int ProfInvokes, ProfTicks, ProfYieldBudget, ProfYieldIdle;
     internal int ProfAnimationUploads, ProfDirtyMeshes, ProfSkinRefreshes, ProfCopyRectCount;
@@ -83,6 +84,15 @@ internal sealed class GameSession(BlitzGame host, string source, string director
 
     internal void Pump()
     {
+        // Godot releases native references after queued nodes exit the tree.
+        // Allow those releases to run before compacting the large object heap.
+        if (LevelCleanupTicks == 3) GC.Collect();
+        if (LevelCleanupTicks > 0 && --LevelCleanupTicks == 0)
+        {
+            System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
+                System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        }
         ProfTicks++;
         if (resume) { resume = false; reply.Set(); }
         else if (Volatile.Read(ref request) == null)
