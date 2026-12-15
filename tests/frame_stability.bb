@@ -160,8 +160,8 @@ CameraProjMode cam,0
 For pass = 0 To 3
     CameraProjMode ocam,0
     If (pass Mod 2) = 0 Then
-        ClsColor 40,80,120
-        Cls
+        Color 40,80,120
+        Rect 50,50,540,380,1
     Else
         CameraProjMode cam,1
         CameraClsColor cam,120,80,40

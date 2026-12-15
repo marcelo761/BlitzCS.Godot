@@ -181,6 +181,8 @@ def main():
     assert close_rgb(sample_flip(15, (320, 240)), (255, 255, 0)), "Flip 15 3D re-entry cube mismatch"
 
     for number, expected in enumerate([(26, 65, 117), (117, 65, 26), (60, 120, 180), (180, 120, 60)], 16):
+        if number in (16, 18):
+            assert close_rgb(sample_flip(number, (10, 10)), (0, 0, 0)), "Menu gamma leaked stale pixels"
         actual = sample_flip(number, (320, 240))
         assert close_rgb(actual, expected), f"Gamma flip {number}: got {actual}, expected {expected}"
 

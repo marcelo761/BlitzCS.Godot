@@ -1500,8 +1500,14 @@ public static partial class Commands
         lock (_drawLock)
             if (_drawPending.Count > 0) pendingOverlay = new List<BlitzDrawOp>(_drawPending);
 
-        if (!hasCamera && (pendingOverlay == null || !OpFullyCoversOpaque(pendingOverlay[0], 0, 0, cw, ch)
-            || pendingOverlay.Any(op => op.Buffer == dstBuf || op.Triangles?.Texture == dstBuf))) return false;
+        if (!hasCamera)
+        {
+            if (pendingOverlay == null || pendingOverlay.Any(op => op.Buffer == dstBuf || op.Triangles?.Texture == dstBuf))
+                return false;
+            // Match the software copy's black backing for menus without an explicit Cls.
+            if (!OpFullyCoversOpaque(pendingOverlay[0], 0, 0, cw, ch))
+                pendingOverlay.Insert(0, BlitzDrawOp.Clear(0, 0, 0));
+        }
 
         long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
         Game.ProfCopyRectCount++;
