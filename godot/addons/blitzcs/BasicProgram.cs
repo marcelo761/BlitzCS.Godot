@@ -14,12 +14,20 @@ namespace BlitzCS.GodotHost;
 
 internal static class BasicProgram
 {
-    private static ExternalFunctionRegistry Registry(AssemblyLoadContext metadata, string directory)
+    private static readonly Type[] ProgramProviders = [typeof(LegacyScene), typeof(LegacyMath), typeof(LegacyStrings),
+        typeof(LegacyBanks), typeof(LegacyDiagnostics), typeof(LegacyCompression), typeof(LegacyZip),
+        typeof(LegacyErrors), typeof(FSOUND), typeof(LegacyStreams), typeof(LegacySystem), typeof(ConsoleCommands), typeof(Commands)];
+
+    // Behaviours run inside the Godot scene on the main thread. They get pure helpers and
+    // commands that address real Godot nodes, never the legacy window, scene graph or audio.
+    private static readonly Type[] BehaviourProviders = [typeof(LegacyMath), typeof(LegacyStrings), typeof(BehaviourCommands)];
+
+    private static ExternalFunctionRegistry Registry(AssemblyLoadContext metadata, string directory) =>
+        Registry(metadata, directory, ProgramProviders);
+
+    private static ExternalFunctionRegistry Registry(AssemblyLoadContext metadata, string directory, Type[] providers)
     {
         var functions = new Dictionary<string, ExternalFunction>(StringComparer.OrdinalIgnoreCase);
-        Type[] providers = [typeof(LegacyScene), typeof(LegacyMath), typeof(LegacyStrings),
-            typeof(LegacyBanks), typeof(LegacyDiagnostics), typeof(LegacyCompression), typeof(LegacyZip),
-            typeof(LegacyErrors), typeof(FSOUND), typeof(LegacyStreams), typeof(LegacySystem), typeof(ConsoleCommands), typeof(Commands)];
         foreach (var provider in providers)
         {
             // Godot loads the project from bytes to support script reload. Resolve a
@@ -92,13 +100,40 @@ internal static class BasicProgram
         var metadata = new AssemblyLoadContext("BlitzCS metadata", isCollectible: true);
         var host = AssemblyLoadContext.GetLoadContext(typeof(Commands).Assembly)!;
         metadata.Resolving += (_, name) => host.LoadFromAssemblyName(name);
-        try { return Emit(path, Registry(metadata, directory), out sources, out commands); }
+        try { return Emit(File.ReadAllText(path), path, Registry(metadata, directory), out sources, out commands); }
         finally { metadata.Unload(); }
     }
 
-    private static byte[] Emit(string path, ExternalFunctionRegistry registry, out int sources, out int commands)
+    /// <summary>Compiles a behaviour's text. <paramref name="path"/> names the file for diagnostics and Include.</summary>
+    internal static byte[] CompileBehaviour(string source, string path, string directory)
     {
-        var generated = BasicCompiler.CompileHosted(File.ReadAllText(path), path, registry, out var files);
+        var metadata = new AssemblyLoadContext("BlitzCS behaviour metadata", isCollectible: true);
+        var host = AssemblyLoadContext.GetLoadContext(typeof(Commands).Assembly)!;
+        metadata.Resolving += (_, name) => host.LoadFromAssemblyName(name);
+        try { return Emit(source, path, Registry(metadata, directory, BehaviourProviders), out _, out _, lineInfo: true); }
+        finally { metadata.Unload(); }
+    }
+
+    /// <summary>Parses and type-checks a behaviour without emitting or running it.</summary>
+    internal static void CheckBehaviour(string source, string path, string directory)
+    {
+        var metadata = new AssemblyLoadContext("BlitzCS behaviour check", isCollectible: true);
+        var host = AssemblyLoadContext.GetLoadContext(typeof(Commands).Assembly)!;
+        metadata.Resolving += (_, name) => host.LoadFromAssemblyName(name);
+        try
+        {
+            var unbound = BasicCompiler.CheckSemantics(source, path, Registry(metadata, directory, BehaviourProviders));
+            if (unbound.FirstOrDefault() is { } call)
+                throw new BasicDiagnosticException(call.SourcePath, call.Line, call.Column,
+                    $"'{call.Name}' is not available in a scene behaviour.");
+        }
+        finally { metadata.Unload(); }
+    }
+
+    private static byte[] Emit(string source, string path, ExternalFunctionRegistry registry, out int sources, out int commands,
+        bool lineInfo = false)
+    {
+        var generated = BasicCompiler.CompileHosted(source, path, registry, out var files);
         sources = files.Count;
         commands = registry.Functions.Count;
         var platform = (string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")
@@ -109,7 +144,10 @@ internal static class BasicProgram
         var program = CSharpCompilation.Create("BlitzGame_" + Guid.NewGuid().ToString("N"), [tree], references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, optimizationLevel: OptimizationLevel.Release));
         using var output = new MemoryStream();
-        var result = program.Emit(output);
+        // An embedded PDB keeps the #line mapping, so exceptions name BASIC files and lines.
+        var result = lineInfo
+            ? program.Emit(output, options: new Microsoft.CodeAnalysis.Emit.EmitOptions(debugInformationFormat: Microsoft.CodeAnalysis.Emit.DebugInformationFormat.Embedded))
+            : program.Emit(output);
         if (!result.Success)
             throw new InvalidOperationException(string.Join("\n", result.Diagnostics
                 .Where(d => d.Severity == DiagnosticSeverity.Error).Take(20)));
@@ -125,6 +163,22 @@ internal static class BasicProgram
             var assembly = typeof(Commands).Assembly;
             if (AssemblyName.ReferenceMatchesDefinition(name, assembly.GetName())) return assembly;
             return GetLoadContext(assembly)!.LoadFromAssemblyName(name);
+        }
+    }
+
+    /// <summary>Loads a compiled behaviour into its own collectible context, so each node keeps separate Globals.</summary>
+    internal static (AssemblyLoadContext Context, Assembly Program) LoadBehaviour(byte[] bytes)
+    {
+        var context = new ProgramContext();
+        try
+        {
+            using var input = new MemoryStream(bytes);
+            return (context, context.LoadFromStream(input));
+        }
+        catch
+        {
+            context.Unload();
+            throw;
         }
     }
 

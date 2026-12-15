@@ -13,9 +13,19 @@ public partial class BlitzPlugin : EditorPlugin
     private FileDialog output = null!;
     private FileDialog dialog = null!;
     private AcceptDialog message = null!;
+    private BasicScriptLanguage? language;
 
     public override void _EnterTree()
     {
+        // The loader and saver are global classes that Godot registers itself. The language
+        // makes .bb files first-class in the Script workspace.
+        if (BasicScript.Language == null)
+        {
+            language = new BasicScriptLanguage();
+            var registered = Engine.RegisterScriptLanguage(language);
+            if (registered == Error.Ok) BasicScript.Language = language;
+            else GD.PushError($"BlitzCS could not register the {BasicScriptLanguage.LanguageName} script language: {registered}");
+        }
         dialog = new FileDialog
         {
             Title = "Choose the main .bb file of a trusted project",
@@ -84,6 +94,13 @@ public partial class BlitzPlugin : EditorPlugin
         dialog.FileSelected -= SelectSource;
         dialog.QueueFree();
         message.QueueFree();
+        if (language != null)
+        {
+            Engine.UnregisterScriptLanguage(language);
+            BasicScript.Language = null;
+            language.Free();
+            language = null;
+        }
     }
 }
 #endif
