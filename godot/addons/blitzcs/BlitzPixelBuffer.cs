@@ -58,10 +58,14 @@ internal sealed class BlitzPixelBuffer
         return trimmed;
     }
 
+    internal bool OpaqueBlackPadding { get; set; }
+    internal Rect2I? ScreenCopy { get; set; }
     internal Vector3? SolidRgb { get; private set; }
 
     public void MarkDirty()
     {
+        OpaqueBlackPadding = false;
+        ScreenCopy = null;
         SolidRgb = null;
         Dirty = true;
         _opaqueDirty = true;
@@ -157,7 +161,10 @@ internal sealed class BlitzPixelBuffer
         _gpuBlitRect.Position = new Vector2(dx, dy);
         _gpuBlitRect.Size = new Vector2(sw, sh);
         _gpuTargetVp.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
+        OpaqueBlackPadding = false;
+        ScreenCopy = null;
         SolidRgb = null;
+        OpaqueBlackPadding = true;
         GpuBackingActive = true;
         CpuPixelsStale = true;
     }

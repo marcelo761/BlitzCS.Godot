@@ -142,15 +142,20 @@ PositionEntity ocam, 0, 0, 10000
 
 quad = CreateMesh(ocam)
 surf = CreateSurface(quad)
-v0 = AddVertex(surf, -1, 0.75, 1, 0, 0)
-v1 = AddVertex(surf, 1, 0.75, 1, 1, 0)
-v2 = AddVertex(surf, 1, -0.75, 1, 1, 1)
-v3 = AddVertex(surf, -1, -0.75, 1, 0, 1)
+; Legacy screen-aligned UVs include a half texel in a padded render target.
+u0# = 192.5/1024.0
+u1# = 832.5/1024.0
+t0# = 272.5/1024.0
+t1# = 752.5/1024.0
+v0 = AddVertex(surf, -1, 0.75, 1, u0,t0)
+v1 = AddVertex(surf, 1, 0.75, 1, u1,t0)
+v2 = AddVertex(surf, 1, -0.75, 1, u1,t1)
+v3 = AddVertex(surf, -1, -0.75, 1, u0,t1)
 AddTriangle surf, v0, v1, v2
 AddTriangle surf, v0, v2, v3
 EntityFX quad, 1
 PositionEntity quad,0,0,1
-screenTex = CreateTexture(640,480,257)
+screenTex = CreateTexture(1024,1024,257)
 levelTex = CreateTexture(8,8)
 TextureBlend levelTex,3
 EntityTexture quad,screenTex,0,0
@@ -168,7 +173,10 @@ For pass = 0 To 3
         RenderWorld
         CameraProjMode cam,0
     EndIf
-    CopyRect 0,0,640,480,0,0,BackBuffer(),TextureBuffer(screenTex)
+    Color 255,255,255
+    Rect 100,100,1,100,1
+    Rect 200,100,100,1,1
+    CopyRect 0,0,640,480,192,272,BackBuffer(),TextureBuffer(screenTex)
     ClsColor 0,0,0
     Cls
     CameraProjMode ocam,2

@@ -252,6 +252,7 @@ public static partial class Commands
             if (!hasAlpha)
                 for (int p = 3; p < rgba.Length; p += 4) rgba[p] = 255;
             buffers[i] = RegisterBuffer(texWidth, texHeight, rgba, hasSourceAlpha: hasAlpha, colorKeyEnabled: masked, generateMipmaps: mipmaps);
+            buffers[i].OpaqueBlackPadding = !hasAlpha && !masked;
         }
         var rec = new BlitzTextureRecord("", flags, buffers);
         lock (_texLock)

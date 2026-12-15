@@ -546,6 +546,7 @@ public static partial class Commands
     public static void CopyRect(int sourceX, int sourceY, int copyWidth, int copyHeight, int destX, int destY, int sourceBuffer = 0, int destBuffer = 0)
     {
         if (copyWidth <= 0 || copyHeight <= 0) return;
+        bool fullScreenCopy = sourceX == 0 && sourceY == 0 && copyWidth == width && copyHeight == height;
         int srcId = sourceBuffer == 0 ? _currentBuffer : sourceBuffer;
         int dstId = destBuffer == 0 ? _currentBuffer : destBuffer;
 
@@ -617,6 +618,8 @@ public static partial class Commands
         lock (_drawLock) _buffers.TryGetValue(dstId, out dstBuf);
         if (dstBuf == null) return;
         dstBuf.CopyRectFrom(srcRgba, srcW, srcH, sourceX, sourceY, copyWidth, copyHeight, destX, destY, rawCopy: true);
+        if (srcId == BackBufferHandle && fullScreenCopy)
+            dstBuf.ScreenCopy = new Rect2I(destX, destY, copyWidth, copyHeight);
     }
 
     public static void Color(int red, int green, int blue)
@@ -1491,8 +1494,12 @@ public static partial class Commands
     {
         if (DisplayServer.GetName() == "headless") return false;
         bool hasCamera = _rendered3DThisFrame && _lastRendered3DCameraId != 0 && Nodes.ContainsKey(_lastRendered3DCameraId);
-        if (!hasCamera && (sx != 0 || sy != 0 || dx != 0 || dy != 0 || cw != width || ch != height
-            || dstBuf.Width < cw || dstBuf.Height < ch)) return false;
+        bool wholeScreen = sx == 0 && sy == 0 && cw == width && ch == height &&
+            dx >= 0 && dy >= 0 && dx <= dstBuf.Width - cw && dy <= dstBuf.Height - ch;
+        var region = new Rect2I(dx, dy, cw, ch);
+        // A GPU blit clears its padding. Preserve existing pixels on partial CPU targets.
+        if (!hasCamera && (!wholeScreen || ((cw != dstBuf.Width || ch != dstBuf.Height) &&
+            (!dstBuf.OpaqueBlackPadding || (dstBuf.ScreenCopy.HasValue && dstBuf.ScreenCopy != region))))) return false;
         // Blitz semantics: a BackBuffer copy includes the 2D drawn so far (e.g. the
         // ortho blur overlay drawn by RenderWorld). The full-screen GPU path renders
         // those pending commands into the copy source; other paths fall back.
@@ -1571,6 +1578,7 @@ public static partial class Commands
             dstBuf.OrderGpuPasses(_gpuCopySrcVp, _vp[_backIdx]!);
         }
 
+        if (wholeScreen) dstBuf.ScreenCopy = region;
         if (!wasGpuActive && dstBuf.GpuBackingActive)
             MarkMeshesUsingBufferDirtyMain(dstBuf);
 

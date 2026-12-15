@@ -183,7 +183,12 @@ def main():
     for number, expected in enumerate([(26, 65, 117), (117, 65, 26), (60, 120, 180), (180, 120, 60)], 16):
         if number in (16, 18):
             assert close_rgb(sample_flip(number, (10, 10)), (0, 0, 0)), "Menu gamma leaked stale pixels"
-        actual = sample_flip(number, (320, 240))
+        frame = open_rgb(by_flip[number][0])
+        for xy in ((100, 150), (250, 100)):
+            assert close_rgb(frame.getpixel(xy), (255, 255, 255)), (number, xy, frame.getpixel(xy))
+        for xy in ((99, 150), (101, 150), (250, 99), (250, 101)):
+            assert close_rgb(frame.getpixel(xy), expected), (number, xy, frame.getpixel(xy))
+        actual = frame.getpixel((320, 240))
         assert close_rgb(actual, expected), f"Gamma flip {number}: got {actual}, expected {expected}"
 
     print(

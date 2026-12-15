@@ -872,18 +872,36 @@ public static partial class Commands
 
                 if (pts.Count >= 3)
                 {
+                    var buffer = texRec?.GetFrame(texFrame);
+                    if (buffer?.ScreenCopy is { } region && region.Size == new Vector2I(width, height))
+                        AlignScreenCopy(buffer, region, pts, uvs);
                     EnqueueOverlayTriangles(new BlitzOverlayTriangles
                     {
                         Points = pts.ToArray(),
                         Colors = cols.ToArray(),
                         Uvs = uvs.ToArray(),
                         Additive = additive,
-                        Texture = texRec?.GetFrame(texFrame),
+                        Texture = buffer,
                         BlendMode = blend
                     });
                 }
             }
         }
+    }
+
+    // D3D-era fullscreen quads sometimes add half a texel to each UV. Godot
+    // already samples at pixel centers. Only undo an exact 1:1 screen mapping.
+    private static void AlignScreenCopy(BlitzPixelBuffer buffer, Rect2I region, List<Vector2> points, List<Vector2> uvs)
+    {
+        var size = new Vector2(buffer.Width, buffer.Height);
+        Vector2 origin = region.Position;
+        for (int i = 0; i < points.Count; i++)
+        {
+            var bias = uvs[i] * size - origin - points[i];
+            if ((bias - Vector2.One * 0.5f).LengthSquared() > 0.0001f) return;
+        }
+        for (int i = 0; i < points.Count; i++)
+            uvs[i] = (points[i] + origin) / size;
     }
 
     private static void ClipPolygon(List<(Vector2 Pos, Godot.Color Col, Vector2 Uv)> poly, float minX, float minY, float maxX, float maxY)
