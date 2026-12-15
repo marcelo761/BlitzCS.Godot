@@ -30,6 +30,11 @@ If ImageWidth(icon) <> 2 Then RuntimeError "Image lookup failed"
 sound = LoadSound("tone.ogg")
 If sound = 0 Then RuntimeError "Sound lookup failed"
 LoopSound sound
+For iteration = 1 To 8
+    otherSound = LoadSound("tone.ogg")
+    If otherSound = 0 Or otherSound = sound Then RuntimeError "Invalid repeated sound load"
+    FreeSound otherSound
+Next
 channel = PlaySound(sound)
 If channel = 0 Then RuntimeError "Missing audio player"
 ChannelPan channel,-0.4

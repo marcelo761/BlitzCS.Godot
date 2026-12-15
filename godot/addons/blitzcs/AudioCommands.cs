@@ -87,16 +87,14 @@ public static partial class Commands
             return 0;
         }
 
+        // Build a private stream on the BASIC worker. Only publish the completed
+        // resource and interact with scene-tree audio players on the main thread.
+        if (!_AudioLoadStream(PathFor(filename), out var stream, out var sampleRate, out var wavFrameCount)
+            || stream is null) return 0;
+
         return Call(() =>
         {
             _AudioPruneChannels();
-
-            var resolvedPath = PathFor(filename);
-            if (!_AudioLoadStream(resolvedPath, out var stream, out var sampleRate, out var wavFrameCount) || stream is null)
-            {
-                return 0;
-            }
-
             var id = _audioNextSoundId++;
             _audioSounds[id] = new _AudioSound(id, stream, sampleRate, wavFrameCount);
             return id;

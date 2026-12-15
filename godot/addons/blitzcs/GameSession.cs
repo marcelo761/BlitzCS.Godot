@@ -87,7 +87,8 @@ internal sealed class GameSession(BlitzGame host, string source, string director
         if (resume) { resume = false; reply.Set(); }
         else if (Volatile.Read(ref request) == null)
         {
-            if (Done) return;
+            // Never start a Windows tick with a timer-quantized idle wait.
+            if (Done || OperatingSystem.IsWindows()) return;
             Volatile.Write(ref pumpWaiting, 1);
             if (Volatile.Read(ref request) == null)
                 requestReady.WaitOne(1);
@@ -119,6 +120,19 @@ internal sealed class GameSession(BlitzGame host, string source, string director
                         ProfYieldIdle++;
                         ProfPumpMainMs += elapsed;
                         return;
+                    }
+                    if (OperatingSystem.IsWindows())
+                    {
+                        // A millisecond timeout can last an entire scheduler tick.
+                        // Yield to BASIC while it is active, then return to Godot.
+                        if (Stopwatch.GetElapsedTime(waitStart).TotalMilliseconds >= 3.5)
+                        {
+                            ProfYieldIdle++;
+                            ProfPumpMainMs += elapsed;
+                            return;
+                        }
+                        Thread.Yield();
+                        continue;
                     }
                     int waitMs = Math.Clamp((int)(pumpBudgetMs - elapsed), 1, 4);
                     Volatile.Write(ref pumpWaiting, 1);
