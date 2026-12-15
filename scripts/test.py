@@ -13,8 +13,8 @@ from build import ROOT, OUTPUT
 BLITZCS = ROOT / "external/BlitzCS"
 
 
-def check(command, cwd, expected, *, timeout=75, strict=True):
-    result = subprocess.run(command, cwd=cwd, capture_output=True, text=True,
+def check(command, cwd, expected, *, env=None, timeout=75, strict=True):
+    result = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True,
                             errors="replace", timeout=timeout)
     output = result.stdout + result.stderr
     errors = r"^(?:ERROR|SCRIPT ERROR|WARNING):" if strict else r"^(?:ERROR|SCRIPT ERROR):"
@@ -23,6 +23,18 @@ def check(command, cwd, expected, *, timeout=75, strict=True):
     if expected:
         print(expected, flush=True)
     return output
+
+
+def write_local_nuget(godot, *directories):
+    packages = Path(godot).resolve().parent / "GodotSharp/Tools/nupkgs"
+    if not packages.is_dir():
+        return
+    config = (
+        f'<configuration><packageSources><add key="GodotSharp" value="{packages}" />'
+        '</packageSources></configuration>\n'
+    )
+    for directory in directories:
+        (directory / "nuget.config").write_text(config, encoding="utf-8")
 
 
 def build(project):
@@ -62,9 +74,14 @@ def verify(godot, sandbox):
     (installed / "project.godot").write_text(installed_config, encoding="utf-8")
     (installed / "Existing.tscn").write_text('[gd_scene format=3]\n[node name="Existing" type="Node"]\n',
                                             encoding="utf-8")
+    write_local_nuget(godot, installed, project)
+    godot_env = os.environ | {
+        name: str(sandbox / "xdg" / name)
+        for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "APPDATA", "LOCALAPPDATA")
+    }
 
     def smoke(expected, *args, cwd=project):
-        return check([godot, "--headless", "--max-fps", "120", *args], cwd, expected)
+        return check([godot, "--headless", "--max-fps", "120", *args], cwd, expected, env=godot_env)
 
     build(installed)
     smoke("BlitzCS editor plugin ready", "--editor", "--quit-after", "300", cwd=installed)
@@ -89,7 +106,7 @@ def verify(godot, sandbox):
     bad = game / "bad.bb"
     bad.write_text("MissingGodotCommand 1\n", encoding="utf-8")
     result = subprocess.run([godot, "--headless", "--", f"--blitz-import={bad}"],
-                            cwd=project, capture_output=True, text=True, timeout=30)
+                            cwd=project, env=godot_env, capture_output=True, text=True, timeout=30)
     assert result.returncode and "missinggodotcommand" in result.stderr.lower()
     assert (project / "blitzcs.cfg").read_bytes() == config
     smoke("Godot runtime checks passed", "--")
@@ -107,7 +124,7 @@ def verify(godot, sandbox):
         smoke("Godot movie checks passed", "--", f"--blitz-main={game / 'movie.bb'}")
 
     if os.getenv("BLITZ_TEST_GPU") == "1":
-        verify_gpu(godot, project, sandbox, game)
+        verify_gpu(godot, project, sandbox, game, godot_env)
     else:
         smoke("Godot frame stability checks passed", "--", f"--blitz-main={game / 'frame_stability.bb'}")
 
@@ -118,7 +135,7 @@ def verify(godot, sandbox):
         data = directory / "BlitzData"
         smoke("BlitzCS compiled", "--", f"--blitz-bake={data}")
         check([godot, "--headless", "--export-release", preset, directory / binary],
-              project, "", timeout=180, strict=False)
+              project, "", env=godot_env, timeout=180, strict=False)
         shutil.copytree(game / "GFX", data / "GFX")
         for name in ("tone.ogg", "triangle.b3d"):
             shutil.copy(game / name, data)
@@ -130,7 +147,7 @@ def verify(godot, sandbox):
     assert not (game / "save.bin").exists() and not (project / "save.bin").exists()
 
 
-def verify_gpu(godot, project, sandbox, game):
+def verify_gpu(godot, project, sandbox, game, godot_env):
     # Optional Linux GPU tests use Gamescope to keep input and display isolated.
     output = sandbox / "stability"
     output.mkdir()
@@ -147,7 +164,7 @@ def verify_gpu(godot, project, sandbox, game):
                    "--rendering-method", "mobile", "--rendering-driver", "vulkan",
                    "--audio-driver", "Dummy", "--max-fps", str(fps), "--",
                    f"--blitz-main={game / (fixture + '.bb')}", *args]
-        log = check(command, project, f"Godot {marker} checks passed", strict=False)
+        log = check(command, project, f"Godot {marker} checks passed", env=godot_env, strict=False)
         if fixture == "animated_gpu":
             assert re.search(r"animUploads=[1-9]|animUploads=0\.[1-9]", log)
     subprocess.run([sys.executable, ROOT / "tests/verify_frame_stability.py",
