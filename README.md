@@ -6,7 +6,7 @@ This experimental desktop add-on runs a trusted BlitzBasic entry point in a Godo
 
 ## Install in an existing Godot project
 
-Use Godot **4.7.2 .NET or later** and the **.NET 10 SDK** on Linux or Windows. The project needs a C# solution targeting `net10.0`. In the editor, use **Project → Tools → C# → Create C# Solution** if the project has no solution yet.
+Use Godot **4.7.2 .NET or later** and the **.NET 10 SDK** on Linux or Windows. The project needs a C# solution targeting `net10.0`. In the editor, use **Project → Tools → C# → Create C# Solution** if the project has no solution yet. Installing and using the add-on does not need Python.
 
 1. Extract `BlitzCS-Addon.zip` into the directory containing `project.godot`. If the project already has a `Directory.Build.targets`, leave it in place and merge the packaged `Import` element into it when extracting. That import supplies the BlitzCS assemblies to the C# build.
 2. Build using the editor's **Build** button, then enable **BlitzCS** under **Project → Project Settings → Plugins**. The plugin stays enabled as a project setting.
@@ -43,6 +43,8 @@ Godot handles standard audio. Programs using explicit `FSOUND_*` calls need SDL3
 
 ## Build and test from source
 
+Building the ZIPs and running the tests need **Python 3.9 or later** in addition to Godot .NET and the .NET 10 SDK. Run it as `python` on Windows and as `python3` on most Linux distributions. The add-on, the standalone project and exported games never run Python.
+
 Clone this repository recursively, or run `git submodule update --init` in an existing checkout. Open `godot/project.godot` directly in the editor to develop the host. Use `python scripts/build.py` to create both ZIPs in `artifacts/`. Set `GODOT_BIN` to the Godot .NET executable or put it on PATH, then use `python scripts/test.py` to verify both packages, including installing the addon into a separate project. `python scripts/test_native.py` checks the script language and behaviours through the editor's Script workspace and play path, with private Godot settings. Set `BLITZ_TEST_EXPORT=1` to include the export smoke test for the current OS. On Linux, `BLITZ_TEST_GPU=1` runs the optional isolated Gamescope suite with Pillow.
 
 ## Run from the command line
@@ -73,6 +75,29 @@ The report checks declarations. Terrain detail uses a uniform triangle budget. M
 Animated B3D models retain their original BASIC surface indices. The host uploads only referenced vertices and reuses the GPU surface when the layout permits it. `--blitz-profile` reports the number of in-place uploads per flip as `animUploads`. Scene synchronization visits enabled subtrees, hides nodes that leave the visible set and resynchronizes deferred geometry when it reappears.
 
 For memory diagnostics, run with `--blitz-memdiag`. Every 200 flips the host forces a collection and reports managed memory, resident memory, registered buffers and live images. Disable this option when measuring frame times. Embedded model textures enter the public buffer table only when BASIC acquires a texture handle. Call `FreeTexture` once per acquired handle. Images survive `ClearWorld` and require `FreeImage` when the last user is done.
+
+## Project maturity
+
+These rough engineering estimates reflect the features implemented, tests run and known limitations as of December 15, 2026. They do not measure API coverage or test pass rates. See [Command coverage](#command-coverage) and [Compatibility limits](#compatibility-limits) for the evidence and known gaps.
+
+| Component | Estimated maturity |
+| --- | ---: |
+| Legacy program hosting (import, run, bake) | 🟢 85% |
+| Blitz3D commands and rendering in Godot | 🟠 75% |
+| Editor plugin and packages | 🟠 75% |
+| Performance and memory | 🟠 65% |
+| BlitzBasic in the Script workspace | 🟡 55% |
+| Windows support | 🟡 50% |
+| Distribution and automation | 🟡 50% |
+| Scene behaviours on Godot nodes | 🟡 45% |
+
+- **Hosting:** unmodified SCP: Containment Breach imports, runs and returns to its menu on Linux. `scripts/test.py` covers import, run, bake and a compiled program; its optional export check has passed on Linux.
+- **Commands and rendering:** 484 of 534 historical names match their full signature. Terrain detail, MD2 skins, movie audio and the `multiplay` commands remain gaps.
+- **Performance and memory:** one automated 30-second SCP: Containment Breach run on Linux (Radeon RX 6600, vsync off) measured a median of 137.7 FPS. Resident memory measured 2.3 to 2.5 GiB after each return to the menu. Images that the game never frees still accumulate across sessions.
+- **Script workspace:** `.bb` files open, validate and save with their BASIC line numbers. There is no code completion, symbol lookup, debugger or formatter. Checking SCP: Containment Breach as a whole program takes about 0.6 seconds each time the editor checks a file.
+- **Behaviours:** a behaviour has math, string and 17 node commands. A `.bb` file cannot be a node's own script without GDExtension.
+- **Windows:** both test suites pass headless. Gameplay, GPU checks, exports and physical controllers have not been tested on Windows.
+- **Distribution:** [v0.1.0](https://github.com/marcelo761/BlitzCS.Godot/releases/tag/v0.1.0) publishes both ZIPs. The tests run by hand; the repository has no CI yet.
 
 ## Compatibility limits
 
