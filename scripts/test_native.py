@@ -25,9 +25,10 @@ EXPECTED_ERRORS = (
 )
 
 
-# Godot 4.7.2 .NET prints this when a headless editor plays a scene in any C# project, even one
-# without BlitzCS (checked on Linux and Windows). A GDScript-only project does not print it.
-EDITOR_PLAY_ERROR = re.compile(r'^ERROR: Condition "p_I->data != this" is true\. Returning: false$')
+# Godot .NET prints this when a headless editor plays a scene in any C# project, even one without
+# BlitzCS (checked with 4.7.2 on Linux and Windows and 4.8 on Windows; 4.8 renamed p_I to
+# p_element). A GDScript-only project does not print it.
+EDITOR_PLAY_ERROR = re.compile(r'^ERROR: Condition "p_(?:I|element)->data != this" is true\. Returning: false$')
 
 
 def run(godot, project, env, expected, *args, timeout, allowed=EXPECTED_ERRORS):
@@ -43,7 +44,16 @@ def run(godot, project, env, expected, *args, timeout, allowed=EXPECTED_ERRORS):
     return output
 
 
-def install(sandbox):
+def sdk_version(godot):
+    """Godot .NET ships its own Godot.NET.Sdk package next to the executable; use the same version."""
+    packages = Path(godot).resolve().parent / "GodotSharp/Tools/nupkgs"
+    found = sorted(packages.glob("Godot.NET.Sdk.*.nupkg"))
+    if not found:
+        return "4.7.2", None
+    return found[-1].name.removeprefix("Godot.NET.Sdk.").removesuffix(".nupkg"), packages
+
+
+def install(sandbox, godot):
     build.OUTPUT = sandbox / "artifacts"
     build.main()
     project = sandbox / "Native Project"
@@ -54,8 +64,14 @@ def install(sandbox):
     shutil.copy(FIXTURES / "probe/NativeProbe.cs", probe / "NativeProbe.cs")
     (probe / "plugin.cfg").write_text('[plugin]\nname="Native probe"\ndescription=""\nauthor=""\n'
                                       'version="1"\nscript="NativeProbe.cs"\n', encoding="utf-8")
+    version, packages = sdk_version(godot)
+    if packages:
+        # The same package source the Godot editor registers, kept local to the test project.
+        (project / "nuget.config").write_text(
+            f'<configuration><packageSources><add key="GodotSharp" value="{packages}" />'
+            '</packageSources></configuration>\n', encoding="utf-8")
     (project / "Native.csproj").write_text(
-        '<Project Sdk="Godot.NET.Sdk/4.7.2"><PropertyGroup>'
+        f'<Project Sdk="Godot.NET.Sdk/{version}"><PropertyGroup>'
         '<TargetFramework>net10.0</TargetFramework><EnableDynamicLoading>true</EnableDynamicLoading>'
         '<ImplicitUsings>enable</ImplicitUsings></PropertyGroup></Project>\n', encoding="utf-8")
     (project / "project.godot").write_text(
@@ -68,7 +84,7 @@ def install(sandbox):
 
 
 def verify(godot, sandbox):
-    project = install(sandbox)
+    project = install(sandbox, godot)
     # Linux reads the XDG directories; Windows reads APPDATA and LOCALAPPDATA.
     env = os.environ | {name: str(sandbox / "xdg" / name) for name in
                         ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "APPDATA", "LOCALAPPDATA")}
@@ -77,6 +93,8 @@ def verify(godot, sandbox):
     run(godot, project, env, "BlitzCS editor plugin ready", "--editor", "--quit-after", "300", timeout=180)
     for name in ("spin.bb", "bad_runtime.bb", "loop.bb", "broken.bb", "Behaviour.tscn", "NativeChecks.cs"):
         shutil.copy(FIXTURES / name, project / name)
+    shutil.copytree(FIXTURES / "legacy_game", project / "legacy_game")
+    (project / "blitzcs.cfg").write_text('[game]\n\nsource="res://legacy_game/main.bb"\n', encoding="utf-8")
     (project / "legacy.bb").write_bytes(b"; caf\xe9 in Latin-1\r\nFunction OnReady()\r\nEnd Function\r\n")
     subprocess.run(["dotnet", "build", "--nologo", "-v", "q"], cwd=project, check=True)
     run(godot, project, env, "BlitzCS editor plugin ready", "--editor", "--quit-after", "300", timeout=180)

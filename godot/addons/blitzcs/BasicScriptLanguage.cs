@@ -80,10 +80,19 @@ public partial class BasicScriptLanguage : ScriptLanguageExtension
         string file = Path.GetFullPath(ProjectSettings.GlobalizePath(path.Length > 0 ? path : "res://untitled.bb"));
         if (validateErrors)
         {
-            try { BasicProgram.CheckBehaviour(script, file, BlitzGame.BuildDirectory); }
+            try
+            {
+                switch (CheckFor(script, file, out var main))
+                {
+                    case Check.Program: BasicProgram.CheckProgram(script, file, BlitzGame.BuildDirectory); break;
+                    case Check.Include: CheckInclude(script, file, main!); break;
+                    case Check.Syntax: BasicCompiler.ValidateSyntax(script, file); break;
+                    default: BasicProgram.CheckBehaviour(script, file, BlitzGame.BuildDirectory); break;
+                }
+            }
             catch (BasicDiagnosticException error)
             {
-                bool here = string.Equals(Path.GetFullPath(error.SourcePath), file, StringComparison.Ordinal);
+                bool here = SamePath(Path.GetFullPath(error.SourcePath), file);
                 errors.Add(new Dictionary
                 {
                     ["path"] = path,
@@ -109,6 +118,68 @@ public partial class BasicScriptLanguage : ScriptLanguageExtension
             ["safe_lines"] = new Array<int>(),
         };
     }
+
+    internal enum Check { Behaviour, Program, Include, Syntax }
+
+    private static readonly Regex BehaviourEntry = new(@"^[ \t]*Function[ \t]+On(?:Ready|Process)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant);
+
+    private static readonly Regex IncludeLine = new(@"^[ \t]*Include[ \t]+""([^""]+)""",
+        RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant);
+
+    /// <summary>Chooses what a .bb file is checked as. The imported project's main file is a whole
+    /// Blitz3D program with the full legacy command set, and so is a file the main file includes,
+    /// checked in place inside it. Other files in the main file's folder are separate tools, so only
+    /// their syntax is checked. Anything else, and any file with OnReady or OnProcess, is a scene behaviour.</summary>
+    internal static Check CheckFor(string script, string file, out string? main)
+    {
+        main = null;
+        string selected = BlitzGame.Selected();
+        if (selected.Length == 0) return Check.Behaviour;
+        main = BlitzGame.Resolve(selected);
+        if (SamePath(file, main)) return Check.Program;
+        if (BehaviourEntry.IsMatch(script)) return Check.Behaviour;
+        if (File.Exists(main) && FindInclude(File.ReadAllText(main), main, file) != null) return Check.Include;
+        string folder = Path.GetDirectoryName(main) + Path.DirectorySeparatorChar;
+        return file.StartsWith(folder, PathComparison) ? Check.Syntax : Check.Behaviour;
+    }
+
+    private static Match? FindInclude(string mainText, string main, string file)
+    {
+        string folder = Path.GetDirectoryName(main)!;
+        return IncludeLine.Matches(mainText).FirstOrDefault(m =>
+            SamePath(Path.GetFullPath(Path.Combine(folder, m.Groups[1].Value)), file));
+    }
+
+    /// <summary>Checks an Include file inside its program: the main file from disk, with the editor's
+    /// text in place of the Include line. Diagnostics are mapped back to the file they belong to.</summary>
+    private static void CheckInclude(string script, string file, string main)
+    {
+        string mainText = File.ReadAllText(main);
+        var include = FindInclude(mainText, main, file)!;
+        int start = include.Index;
+        int end = mainText.IndexOf('\n', start);
+        end = end < 0 ? mainText.Length : end + 1;
+        string body = script.EndsWith('\n') ? script : script + "\n";
+        int includeLine = Line(mainText, start), bodyLines = body.Count(c => c == '\n');
+        try
+        {
+            BasicProgram.CheckProgram(mainText[..start] + body + mainText[end..], main, BlitzGame.BuildDirectory);
+        }
+        catch (BasicDiagnosticException error) when (SamePath(Path.GetFullPath(error.SourcePath), main))
+        {
+            string message = Message(error);
+            if (error.Line < includeLine) throw;
+            if (error.Line < includeLine + bodyLines)
+                throw new BasicDiagnosticException(file, error.Line - includeLine + 1, error.Column, message);
+            throw new BasicDiagnosticException(main, error.Line - bodyLines + 1, error.Column, message);
+        }
+    }
+
+    private static StringComparison PathComparison =>
+        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    private static bool SamePath(string a, string b) => string.Equals(a, b, PathComparison);
 
     private static string Message(BasicDiagnosticException error)
     {

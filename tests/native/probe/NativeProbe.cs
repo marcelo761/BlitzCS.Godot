@@ -62,6 +62,30 @@ public partial class NativeProbe : EditorPlugin
         Expect(good["functions"].AsStringArray().SequenceEqual(["OnReady:7", "OnProcess:14"]),
             $"the member list shows BASIC functions with lines, got {good["functions"]}");
 
+        // The imported project's main file is a whole program with the full legacy command set.
+        string legacyMain = Godot.FileAccess.GetFileAsString("res://legacy_game/main.bb");
+        var program = language._Validate(legacyMain, "res://legacy_game/main.bb", true, true, false, false);
+        Expect(program["valid"].AsBool(), $"the imported main file validates as a Blitz3D program, got {program}");
+        var unknown = language._Validate(legacyMain + "NoSuchCommand 1\n", "res://legacy_game/main.bb", true, true, false, false);
+        var unknownErrors = unknown["errors"].AsGodotArray<Godot.Collections.Dictionary>();
+        Expect(!unknown["valid"].AsBool() && unknownErrors.Count == 1 && unknownErrors[0]["line"].AsInt32() == 6,
+            $"an unknown command in the main file is reported on its line, got {unknown}");
+        // An Include file uses the main file's declarations, so it is checked in place inside the program.
+        string helper = Godot.FileAccess.GetFileAsString("res://legacy_game/helper.bb");
+        var include = language._Validate(helper, "res://legacy_game/helper.bb", true, true, false, false);
+        Expect(include["valid"].AsBool(), $"an Include file validates inside its program, got {include}");
+        var includeError = language._Validate(helper + "NoSuchCommand 1\n", "res://legacy_game/helper.bb", true, true, false, false);
+        var includeErrors = includeError["errors"].AsGodotArray<Godot.Collections.Dictionary>();
+        Expect(!includeError["valid"].AsBool() && includeErrors.Count == 1 && includeErrors[0]["line"].AsInt32() == 5 &&
+               includeErrors[0]["message"].AsString().Contains("'nosuchcommand'"),
+            $"an error in an unsaved Include file is reported on its own line, got {includeError}");
+        string tool = ProjectSettings.GlobalizePath("res://legacy_game/tool.bb");
+        Expect(BasicScriptLanguage.CheckFor("Print 1\n", Path.GetFullPath(tool), out _) == BasicScriptLanguage.Check.Syntax,
+            "a file in the game folder that the main file does not include gets a syntax check");
+        var behaviour = language._Validate(legacyMain.Replace("Include \"helper.bb\"", ""), "res://not_a_game.bb", true, true, false, false);
+        Expect(!behaviour["valid"].AsBool() && behaviour["errors"].AsGodotArray<Godot.Collections.Dictionary>()[0]["message"].AsString().Contains("'filesize'"),
+            $"a behaviour still gets only the behaviour commands, got {behaviour}");
+
         var template = language._MakeTemplate("", "New", "Node3D");
         Expect(language._Validate(template.SourceCode, "res://new.bb", false, true, false, false)["valid"].AsBool(),
             "the Blitz behaviour template compiles");

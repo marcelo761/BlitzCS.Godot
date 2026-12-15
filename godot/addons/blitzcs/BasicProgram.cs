@@ -114,6 +114,16 @@ internal static class BasicProgram
         finally { metadata.Unload(); }
     }
 
+    /// <summary>Checks a whole legacy program exactly as Import and Run compile it, without building an assembly.</summary>
+    internal static void CheckProgram(string source, string path, string directory)
+    {
+        var metadata = new AssemblyLoadContext("BlitzCS program check", isCollectible: true);
+        var host = AssemblyLoadContext.GetLoadContext(typeof(Commands).Assembly)!;
+        metadata.Resolving += (_, name) => host.LoadFromAssemblyName(name);
+        try { _ = BasicCompiler.CompileHosted(source, path, Registry(metadata, directory), out _); }
+        finally { metadata.Unload(); }
+    }
+
     /// <summary>Parses and type-checks a behaviour without emitting or running it.</summary>
     internal static void CheckBehaviour(string source, string path, string directory)
     {
