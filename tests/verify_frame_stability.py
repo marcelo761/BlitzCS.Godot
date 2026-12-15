@@ -180,6 +180,10 @@ def main():
     assert close_rgb(sample_flip(15, (10, 10)), (30, 180, 60)), "Flip 15 3D re-entry bg mismatch"
     assert close_rgb(sample_flip(15, (320, 240)), (255, 255, 0)), "Flip 15 3D re-entry cube mismatch"
 
+    for number, expected in enumerate([(26, 65, 117), (117, 65, 26), (60, 120, 180), (180, 120, 60)], 16):
+        actual = sample_flip(number, (320, 240))
+        assert close_rgb(actual, expected), f"Gamma flip {number}: got {actual}, expected {expected}"
+
     print(
         f"Frame stability verification passed "
         f"({len(rows)} FramePostDraw ticks, {same_flip}/{same_flip} within-Flip identical, "

@@ -133,7 +133,65 @@ EntityColor cube, 255, 255, 0
 RenderWorld
 Flip
 
-; Flip 16: Final flip so flip 15 settles
+; Two-pass gamma with a transient solid additive texture, alternating menu and scene.
+ocam = CreateCamera()
+CameraProjMode ocam, 2
+CameraClsMode ocam, 0, 0
+CameraRange ocam, 1, 10
+PositionEntity ocam, 0, 0, 10000
+
+quad = CreateMesh(ocam)
+surf = CreateSurface(quad)
+v0 = AddVertex(surf, -1, 0.75, 1, 0, 0)
+v1 = AddVertex(surf, 1, 0.75, 1, 1, 0)
+v2 = AddVertex(surf, 1, -0.75, 1, 1, 1)
+v3 = AddVertex(surf, -1, -0.75, 1, 0, 1)
+AddTriangle surf, v0, v1, v2
+AddTriangle surf, v0, v2, v3
+EntityFX quad, 1
+PositionEntity quad,0,0,1
+screenTex = CreateTexture(640,480,257)
+levelTex = CreateTexture(8,8)
+TextureBlend levelTex,3
+EntityTexture quad,screenTex,0,0
+EntityTexture quad,levelTex,0,1
+HideEntity cube
+CameraProjMode cam,0
+For pass = 0 To 3
+    CameraProjMode ocam,0
+    If (pass Mod 2) = 0 Then
+        ClsColor 40,80,120
+        Cls
+    Else
+        CameraProjMode cam,1
+        CameraClsColor cam,120,80,40
+        RenderWorld
+        CameraProjMode cam,0
+    EndIf
+    CopyRect 0,0,640,480,0,0,BackBuffer(),TextureBuffer(screenTex)
+    ClsColor 0,0,0
+    Cls
+    CameraProjMode ocam,2
+    EntityBlend quad,1
+    EntityAlpha quad,1
+    RenderWorld
+    If pass < 2 Then
+        SetBuffer TextureBuffer(levelTex)
+        ClsColor 128,128,128
+        Cls
+        SetBuffer BackBuffer()
+        EntityBlend quad,2
+    Else
+        EntityBlend quad,3
+        EntityAlpha quad,0.5
+    EndIf
+    RenderWorld
+    SetBuffer TextureBuffer(levelTex)
+    ClsColor 0,0,0
+    Cls
+    SetBuffer BackBuffer()
+    Flip
+Next
 Flip
 Print "Godot frame stability checks passed"
 End

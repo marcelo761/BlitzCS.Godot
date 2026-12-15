@@ -58,8 +58,11 @@ internal sealed class BlitzPixelBuffer
         return trimmed;
     }
 
+    internal Vector3? SolidRgb { get; private set; }
+
     public void MarkDirty()
     {
+        SolidRgb = null;
         Dirty = true;
         _opaqueDirty = true;
         _maskedDirty = true;
@@ -154,8 +157,18 @@ internal sealed class BlitzPixelBuffer
         _gpuBlitRect.Position = new Vector2(dx, dy);
         _gpuBlitRect.Size = new Vector2(sw, sh);
         _gpuTargetVp.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
+        SolidRgb = null;
         GpuBackingActive = true;
         CpuPixelsStale = true;
+    }
+
+    internal void OrderGpuPasses(SubViewport source, SubViewport frame)
+    {
+        // RenderingServer orders nested viewports before their consumers. Scene
+        // tree sibling order alone can leave the presentation one frame behind.
+        var target = _gpuTargetVp!.GetViewportRid();
+        RenderingServer.ViewportSetParentViewport(target, frame.GetViewportRid());
+        RenderingServer.ViewportSetParentViewport(source.GetViewportRid(), target);
     }
 
     internal void EnsureCpuPixelsMain()
@@ -208,15 +221,11 @@ internal sealed class BlitzPixelBuffer
 
     public void Clear(byte r, byte g, byte b, byte a = 255)
     {
-        var data = Rgba;
-        for (int i = 0; i < data.Length; i += 4)
-        {
-            data[i] = r;
-            data[i + 1] = g;
-            data[i + 2] = b;
-            data[i + 3] = a;
-        }
+        Span<byte> pixel = stackalloc byte[] { r, g, b, a };
+        System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(Rgba.AsSpan())
+            .Fill(System.Runtime.InteropServices.MemoryMarshal.Read<uint>(pixel));
         MarkDirty();
+        SolidRgb = new Vector3(r / 255f, g / 255f, b / 255f);
     }
 
     public void Plot(int x, int y, byte r, byte g, byte b, byte a = 255)

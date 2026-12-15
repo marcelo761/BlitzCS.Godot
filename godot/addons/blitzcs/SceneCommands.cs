@@ -808,12 +808,17 @@ public static partial class Commands
 
                 BlitzTextureRecord? texRec = null;
                 int texFrame = 0;
+                var additive = Vector3.Zero;
                 for (int l = 0; l < 8; l++)
                 {
                     var layer = meshRec.HasEntityTexture && meshRec.EntityMaterial.Layers[l].Texture != null
                         ? meshRec.EntityMaterial.Layers[l]
                         : surf.Material.Layers[l];
-                    if (layer.Texture != null) { texRec = layer.Texture; texFrame = layer.Frame; break; }
+                    if (layer.Texture is not { Blend: not 0 } tex) continue;
+                    if (texRec == null) { texRec = tex; texFrame = layer.Frame; }
+                    // Capture solid additive layers now. BASIC may clear them again before Flip.
+                    else if (tex.Blend == 3 && tex.GetFrame(layer.Frame).SolidRgb is { } rgb)
+                        additive += rgb;
                 }
 
                 var pts = new List<Vector2>(surf.Indices.Count);
@@ -872,6 +877,7 @@ public static partial class Commands
                         Points = pts.ToArray(),
                         Colors = cols.ToArray(),
                         Uvs = uvs.ToArray(),
+                        Additive = additive,
                         Texture = texRec?.GetFrame(texFrame),
                         BlendMode = blend
                     });

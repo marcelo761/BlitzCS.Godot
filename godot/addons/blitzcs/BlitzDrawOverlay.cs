@@ -52,6 +52,7 @@ internal sealed class BlitzOverlayTriangles
     public required Godot.Color[] Colors { get; init; }
     public required Vector2[] Uvs { get; init; }
     public BlitzPixelBuffer? Texture { get; init; }
+    public Vector3 Additive { get; init; }
     public int BlendMode { get; init; } = 1; // 1=mix, 2=multiply, 3=add
 }
 
@@ -295,6 +296,27 @@ public partial class BlitzDrawOverlay : Node2D
         return new ShaderMaterial { Shader = shader };
     }
 
+    private readonly Dictionary<int, ShaderMaterial> _layerMaterials = [];
+
+    private ShaderMaterial LayerMaterial(int mode)
+    {
+        if (_layerMaterials.TryGetValue(mode, out var cached)) return cached;
+        string blend = mode switch { 2 => "blend_mul", 3 => "blend_add", _ => "blend_mix" };
+        var shader = new Shader
+        {
+            Code = $$"""
+                shader_type canvas_item;
+                render_mode {{blend}};
+                instance uniform vec3 layer_rgb;
+                void fragment() {
+                    COLOR.rgb = min(COLOR.rgb + layer_rgb, vec3(1.0));
+                    {{(mode == 2 ? "COLOR = vec4(mix(vec3(1.0), COLOR.rgb, COLOR.a), 1.0);" : "")}}
+                }
+                """
+        };
+        return _layerMaterials[mode] = new ShaderMaterial { Shader = shader };
+    }
+
     internal void SetCommands(List<BlitzDrawOp>? commands)
     {
         int batchIndex = 0;
@@ -304,8 +326,10 @@ public partial class BlitzDrawOverlay : Node2D
             while (i < commands.Count)
             {
                 int mode = commands[i].BlendMode;
+                var rgb = commands[i].Triangles?.Additive ?? Vector3.Zero;
                 int start = i;
-                while (i < commands.Count && commands[i].BlendMode == mode) i++;
+                while (i < commands.Count && commands[i].BlendMode == mode &&
+                       (commands[i].Triangles?.Additive ?? Vector3.Zero) == rgb) i++;
 
                 BlitzDrawBatchNode batch;
                 if (batchIndex < _batches.Count)
@@ -319,7 +343,8 @@ public partial class BlitzDrawOverlay : Node2D
                     _batches.Add(batch);
                 }
 
-                batch.Material = MaterialForBlend(mode);
+                batch.Material = rgb == Vector3.Zero ? MaterialForBlend(mode) : LayerMaterial(mode);
+                if (rgb != Vector3.Zero) batch.SetInstanceShaderParameter("layer_rgb", rgb);
                 batch.ZIndex = batchIndex;
                 batch.SetSlice(commands, start, i - start);
                 batchIndex++;
@@ -1465,14 +1490,18 @@ public static partial class Commands
     private static bool Draw_TryCopyBackBufferToGpuTargetMain(BlitzPixelBuffer dstBuf, int sx, int sy, int cw, int ch, int dx, int dy)
     {
         if (DisplayServer.GetName() == "headless") return false;
-        if (!_rendered3DThisFrame || _lastRendered3DCameraId == 0 || !Nodes.ContainsKey(_lastRendered3DCameraId))
-            return false;
+        bool hasCamera = _rendered3DThisFrame && _lastRendered3DCameraId != 0 && Nodes.ContainsKey(_lastRendered3DCameraId);
+        if (!hasCamera && (sx != 0 || sy != 0 || dx != 0 || dy != 0 || cw != width || ch != height
+            || dstBuf.Width < cw || dstBuf.Height < ch)) return false;
         // Blitz semantics: a BackBuffer copy includes the 2D drawn so far (e.g. the
         // ortho blur overlay drawn by RenderWorld). The full-screen GPU path renders
         // those pending commands into the copy source; other paths fall back.
         List<BlitzDrawOp>? pendingOverlay = null;
         lock (_drawLock)
             if (_drawPending.Count > 0) pendingOverlay = new List<BlitzDrawOp>(_drawPending);
+
+        if (!hasCamera && (pendingOverlay == null || !OpFullyCoversOpaque(pendingOverlay[0], 0, 0, cw, ch)
+            || pendingOverlay.Any(op => op.Buffer == dstBuf || op.Triangles?.Texture == dstBuf))) return false;
 
         long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
         Game.ProfCopyRectCount++;
@@ -1526,11 +1555,14 @@ public static partial class Commands
                 _gpuCopySrcVp.Size = new Vector2I(fullW, fullH);
             }
 
-            Draw_SyncCameraToSubViewportMain(_gpuCopySrcCam!, _lastRendered3DCameraId);
+            _gpuCopySrcVp.Disable3D = !hasCamera;
+            if (hasCamera) Draw_SyncCameraToSubViewportMain(_gpuCopySrcCam!, _lastRendered3DCameraId);
+            else _gpuCopySrcCam!.Current = false;
             _gpuCopySrcOverlay?.SetCommands(pendingOverlay);
             _gpuCopySrcOverlayFlip = pendingOverlay != null ? Game.Flips : -1;
             _gpuCopySrcVp.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
             dstBuf.UpdateGpuBlitTargetMain(_prePassRoot, _gpuCopySrcVp.GetTexture(), sx, sy, cw, ch, dx, dy);
+            dstBuf.OrderGpuPasses(_gpuCopySrcVp, _vp[_backIdx]!);
         }
 
         if (!wasGpuActive && dstBuf.GpuBackingActive)
@@ -1788,7 +1820,10 @@ public static partial class Commands
                         float u = uv0.X * w0 + uv1.X * w1 + uv2.X * w2;
                         float v = uv0.Y * w0 + uv1.Y * w1 + uv2.Y * w2;
                         SampleBilinear(tex, u, v, out float tr, out float tg, out float tb, out float ta);
-                        r *= tr; g *= tg; b *= tb; a *= ta;
+                        r = Math.Min(1, r * tr + tris.Additive.X);
+                        g = Math.Min(1, g * tg + tris.Additive.Y);
+                        b = Math.Min(1, b * tb + tris.Additive.Z);
+                        a *= ta;
                     }
 
                     int idx = (y * dst.Width + x) * 4;
