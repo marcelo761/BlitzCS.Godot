@@ -1476,18 +1476,14 @@ public static partial class Commands
 
     private static void Draw_RasterizeTextToBufferMain(BlitzPixelBuffer buf, BlitzFontRecord font, int x, int y, string text, bool cx, bool cy, byte r, byte g, byte b)
     {
-        int drawX = x;
-        int drawY = y;
-        if (cx) drawX -= font.MeasureWidthMain(text) / 2;
-        if (cy) drawY -= font.LineHeight / 2;
-        int baselineY = drawY + (int)MathF.Round(font.Ascent);
-        int penX = drawX;
-        foreach (char ch in text)
+        float drawX = x - (cx ? font.MeasureWidthMain(text) * 0.5f : 0f);
+        float baseline = y + font.Ascent - (cy ? font.LineHeight * 0.5f : 0f);
+        foreach (var placed in font.LayoutMain(text))
         {
-            var glyph = font.GetGlyphMain(ch);
-            if (glyph.Alpha != null && glyph.Width > 0 && glyph.Height > 0)
-                buf.BlitGlyphAlpha(glyph.Alpha, glyph.Width, glyph.Height, penX + glyph.OffsetX, baselineY + glyph.OffsetY, r, g, b);
-            penX += glyph.Advance;
+            var glyph = placed.Bitmap;
+            int px = (int)MathF.Round(drawX + placed.Position.X) + glyph.OffsetX;
+            int py = (int)MathF.Round(baseline + placed.Position.Y) + glyph.OffsetY;
+            buf.BlitGlyphAlpha(glyph.Alpha!, glyph.Width, glyph.Height, px, py, r, g, b);
         }
     }
 

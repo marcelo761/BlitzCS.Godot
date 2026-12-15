@@ -200,6 +200,45 @@ For pass = 0 To 3
     SetBuffer BackBuffer()
     Flip
 Next
+
+; A previously edited texture forces the software CopyRect path. Compare
+; glyph positions with the direct DrawString frame, including centered text.
+WritePixel 0,0,$FF123456,TextureBuffer(screenTex)
+font = LoadFont("Courier New",13)
+SetFont font
+label$ = "Text layout 0123456789 WWW iii 0123456789"
+For level = 0 To 2
+    CameraProjMode ocam,0
+    ClsColor 0,0,0
+    Cls
+    Color 255,255,255
+    Text 40,60,label$
+    Text 320,130,label$,1,0
+    If level > 0 Then
+        CopyRect 0,0,640,480,192,272,BackBuffer(),TextureBuffer(screenTex)
+        Cls
+        CameraProjMode ocam,2
+        EntityAlpha quad,1
+        EntityBlend quad,1
+        RenderWorld
+        If level = 1 Then
+            SetBuffer TextureBuffer(levelTex)
+            ClsColor 245,245,245
+            Cls
+            SetBuffer BackBuffer()
+            EntityBlend quad,2
+        Else
+            EntityBlend quad,3
+            EntityAlpha quad,0.04
+        EndIf
+        RenderWorld
+        SetBuffer TextureBuffer(levelTex)
+        ClsColor 0,0,0
+        Cls
+        SetBuffer BackBuffer()
+    EndIf
+    Flip
+Next
 Flip
 Print "Godot frame stability checks passed"
 End

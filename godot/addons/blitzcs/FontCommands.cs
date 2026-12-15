@@ -16,9 +16,11 @@ internal sealed class BlitzFontRecord
     public int MaxCharWidth { get; }
     public float Ascent { get; }
     public bool OwnsFont { get; }
-    private readonly Dictionary<char, GlyphBitmap> _glyphCache = new();
+    private readonly Dictionary<(Rid, long), GlyphBitmap> _glyphCache = new();
+    private readonly Dictionary<string, PositionedGlyph[]> _layouts = new();
 
-    internal readonly record struct GlyphBitmap(int Width, int Height, int OffsetX, int OffsetY, int Advance, byte[]? Alpha);
+    internal readonly record struct GlyphBitmap(int Width, int Height, int OffsetX, int OffsetY, byte[]? Alpha);
+    internal readonly record struct PositionedGlyph(GlyphBitmap Bitmap, Vector2 Position);
 
     public BlitzFontRecord(Font font, int pixelSize, bool ownsFont)
     {
@@ -42,61 +44,85 @@ internal sealed class BlitzFontRecord
         return (int)MathF.Ceiling(Font.GetStringSize(text, HorizontalAlignment.Left, -1f, PixelSize).X);
     }
 
-    internal GlyphBitmap GetGlyphMain(char ch)
+    // Use the same whole-line shaping as DrawString. Rounding a separately
+    // measured width for each character makes long strings grow by many pixels.
+    internal PositionedGlyph[] LayoutMain(string text)
     {
-        if (_glyphCache.TryGetValue(ch, out var cached)) return cached;
-
-        var ts = TextServerManager.GetPrimaryInterface();
-        int advance = Math.Max(0, (int)MathF.Ceiling(Font.GetStringSize(ch.ToString(), HorizontalAlignment.Left, -1f, PixelSize).X));
-        GlyphBitmap bitmap = new(0, 0, 0, 0, advance, null);
-
-        var rids = Font.GetRids();
-        if (rids.Count > 0)
+        if (_layouts.TryGetValue(text, out var cached)) return cached;
+        using var line = new TextLine();
+        line.AddString(text, Font, PixelSize);
+        var server = TextServerManager.GetPrimaryInterface();
+        var glyphs = server.ShapedTextGetGlyphs(line.GetRid());
+        var result = new List<PositionedGlyph>(glyphs.Count);
+        float pen = 0;
+        foreach (var item in glyphs)
         {
-            var fontRid = rids[0];
-            long glyphIndex = ts.FontGetGlyphIndex(fontRid, PixelSize, ch, 0);
-            if (glyphIndex != 0)
+            var rid = item["font_rid"].AsRid();
+            var index = item["index"].AsInt64();
+            var offset = item["offset"].AsVector2();
+            float advance = item["advance"].AsSingle();
+            int repeat = item["repeat"].AsInt32();
+            var bitmap = rid.IsValid && index != 0 ? GetGlyphMain(server, rid, index) : default;
+            for (int i = 0; i < repeat; i++)
             {
-                var sizeVec = new Vector2I(PixelSize, 0);
-                var glyphSize = ts.FontGetGlyphSize(fontRid, sizeVec, glyphIndex);
-                int texIdx = (int)ts.FontGetGlyphTextureIdx(fontRid, sizeVec, glyphIndex);
-                if (texIdx >= 0 && glyphSize.X > 0 && glyphSize.Y > 0)
+                if (bitmap.Alpha != null)
+                    result.Add(new PositionedGlyph(bitmap, new Vector2(pen, 0) + offset));
+                pen += advance;
+            }
+        }
+        var layout = result.ToArray();
+        // Bound the cache for changing counters, chat and generated text.
+        if (text.Length <= 256)
+        {
+            if (_layouts.Count >= 256) _layouts.Clear();
+            _layouts[text] = layout;
+        }
+        return layout;
+    }
+
+    private GlyphBitmap GetGlyphMain(TextServer ts, Rid fontRid, long glyphIndex)
+    {
+        var key = (fontRid, glyphIndex);
+        if (_glyphCache.TryGetValue(key, out var cached)) return cached;
+        GlyphBitmap bitmap = default;
+        var sizeVec = new Vector2I(PixelSize, 0);
+        var glyphSize = ts.FontGetGlyphSize(fontRid, sizeVec, glyphIndex);
+        int texIdx = (int)ts.FontGetGlyphTextureIdx(fontRid, sizeVec, glyphIndex);
+        if (texIdx >= 0 && glyphSize.X > 0 && glyphSize.Y > 0)
+        {
+            using var atlas = ts.FontGetTextureImage(fontRid, sizeVec, texIdx);
+            if (atlas != null && !atlas.IsEmpty())
+            {
+                var uv = ts.FontGetGlyphUVRect(fontRid, sizeVec, glyphIndex);
+                var offset = ts.FontGetGlyphOffset(fontRid, sizeVec, glyphIndex);
+                int ux = Math.Clamp((int)MathF.Floor(uv.Position.X), 0, atlas.GetWidth() - 1);
+                int uy = Math.Clamp((int)MathF.Floor(uv.Position.Y), 0, atlas.GetHeight() - 1);
+                int gw = Math.Clamp((int)MathF.Round(uv.Size.X), 0, atlas.GetWidth() - ux);
+                int gh = Math.Clamp((int)MathF.Round(uv.Size.Y), 0, atlas.GetHeight() - uy);
+                if (gw > 0 && gh > 0)
                 {
-                    using var atlas = ts.FontGetTextureImage(fontRid, sizeVec, texIdx);
-                    if (atlas != null && !atlas.IsEmpty())
+                    var fmt = atlas.GetFormat();
+                    var alpha = new byte[gw * gh];
+                    for (int y = 0; y < gh; y++)
                     {
-                        var uv = ts.FontGetGlyphUVRect(fontRid, sizeVec, glyphIndex);
-                        var offset = ts.FontGetGlyphOffset(fontRid, sizeVec, glyphIndex);
-                        int ux = Math.Clamp((int)MathF.Floor(uv.Position.X), 0, atlas.GetWidth() - 1);
-                        int uy = Math.Clamp((int)MathF.Floor(uv.Position.Y), 0, atlas.GetHeight() - 1);
-                        int gw = Math.Clamp((int)MathF.Round(uv.Size.X), 0, atlas.GetWidth() - ux);
-                        int gh = Math.Clamp((int)MathF.Round(uv.Size.Y), 0, atlas.GetHeight() - uy);
-                        if (gw > 0 && gh > 0)
+                        for (int x = 0; x < gw; x++)
                         {
-                            var fmt = atlas.GetFormat();
-                            var alpha = new byte[gw * gh];
-                            for (int y = 0; y < gh; y++)
-                            {
-                                for (int x = 0; x < gw; x++)
-                                {
-                                    var px = atlas.GetPixel(ux + x, uy + y);
-                                    float a = fmt is Godot.Image.Format.L8 or Godot.Image.Format.R8 ? px.R : px.A;
-                                    alpha[y * gw + x] = (byte)Math.Clamp((int)MathF.Round(a * 255f), 0, 255);
-                                }
-                            }
-                            bitmap = new GlyphBitmap(gw, gh, (int)MathF.Round(offset.X), (int)MathF.Round(offset.Y), advance, alpha);
+                            var px = atlas.GetPixel(ux + x, uy + y);
+                            float a = fmt is Godot.Image.Format.L8 or Godot.Image.Format.R8 ? px.R : px.A;
+                            alpha[y * gw + x] = (byte)Math.Clamp((int)MathF.Round(a * 255f), 0, 255);
                         }
                     }
+                    bitmap = new GlyphBitmap(gw, gh, (int)MathF.Round(offset.X), (int)MathF.Round(offset.Y), alpha);
                 }
             }
         }
-
-        _glyphCache[ch] = bitmap;
+        _glyphCache[key] = bitmap;
         return bitmap;
     }
 
     public void DisposeFont()
     {
+        _layouts.Clear();
         _glyphCache.Clear();
         if (OwnsFont && GodotObject.IsInstanceValid(Font))
             Font.Dispose();

@@ -191,6 +191,19 @@ def main():
         actual = frame.getpixel((320, 240))
         assert close_rgb(actual, expected), f"Gamma flip {number}: got {actual}, expected {expected}"
 
+    def text_bounds(number, top):
+        frame = open_rgb(by_flip[number][0])
+        columns = [x for x in range(640)
+                   if any(frame.getpixel((x, y))[0] > 85 for y in range(top, top + 30))]
+        assert columns, f"Missing text on flip {number}"
+        return columns[0], columns[-1]
+
+    for top in (55, 125):
+        direct = text_bounds(20, top)
+        for number in (21, 22):
+            actual = text_bounds(number, top)
+            assert max(abs(a-b) for a, b in zip(direct, actual)) <= 2, (number, direct, actual)
+
     print(
         f"Frame stability verification passed "
         f"({len(rows)} FramePostDraw ticks, {same_flip}/{same_flip} within-Flip identical, "
