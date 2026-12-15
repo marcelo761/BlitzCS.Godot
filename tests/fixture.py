@@ -41,6 +41,19 @@ if len(sys.argv) >= 3:
     Path(sys.argv[1]).with_name("textured.b3d").write_bytes(
         chunk("BB3D", pack("<i", 1) + texture + brush + textured_node))
 
+    # Deliberately point UV0 at red and the flagged secondary UV set at blue.
+    uv2_path = Path(sys.argv[1]).with_name("uv2.bmp")
+    bmp_pixels = bytes((0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 0, 0))
+    uv2_path.write_bytes(b"BM" + pack("<IHHI", 54 + len(bmp_pixels), 0, 0, 54)
+                         + pack("<IiiHHIIiiII", 40, 4, 1, 1, 24, 0, len(bmp_pixels), 0, 0, 0, 0)
+                         + bmp_pixels)
+    uv2_texture = chunk("TEXS", b"uv2.bmp\0" + pack("<ii5f", 0x10001, 2, 0, 0, 1, 1, 0))
+    uv2_vertices = chunk("VRTS", pack("<iii", 0, 2, 2) + b"".join(
+        pack("<7f", x, y, 0, 0.25, 0.5, 0.75, 0.5) for x, y in ((-1, -1), (0, 1), (1, -1))))
+    uv2_mesh = chunk("MESH", pack("<i", 0) + uv2_vertices + chunk("TRIS", pack("<4i", 0, 0, 1, 2)))
+    Path(sys.argv[1]).with_name("lightmap_uv2.b3d").write_bytes(
+        chunk("BB3D", pack("<i", 1) + uv2_texture + brush + chunk("NODE", header + uv2_mesh)))
+
 # Two raw MD2 frames with one triangle. Model X maps to Blitz +Z.
 def md2_frame(delta):
     return pack("<6f16s12B", 1, 1, 1, 0, delta, 0, b"test",

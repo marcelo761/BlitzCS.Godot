@@ -101,6 +101,7 @@ For f = 1 To 5
     TurnEntity cube, 0, 10, 0
     RenderWorld
     CopyRect 0, 0, 512, 480, 0, 0, BackBuffer(), TextureBuffer(blurTex)
+    If f Mod 2 = 1 Then AntiAlias 1 Else AntiAlias 0
     Delay 60
     Color 0, 240, 0
     Rect 0, 0, 640, 80, 1

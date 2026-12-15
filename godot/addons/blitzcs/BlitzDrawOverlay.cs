@@ -451,21 +451,12 @@ public static partial class Commands
             _currentBuffer = BackBufferHandle;
             return;
         }
-        BlitzPixelBuffer target;
         lock (_drawLock)
         {
-            if (!_buffers.TryGetValue(buffer, out target!))
+            if (!_buffers.ContainsKey(buffer))
                 throw new ArgumentException($"Graphics buffer {buffer} does not exist.", nameof(buffer));
+            _currentBuffer = buffer;
         }
-        // Subsequent 2D commands write directly into the selected CPU buffer.
-        if (target.GpuBackingActive)
-            Run(() =>
-            {
-                target.EnsureCpuPixelsMain();
-                target.MarkDirty();
-                MarkMeshesUsingBufferDirtyMain(target);
-            });
-        _currentBuffer = buffer;
     }
 
     public static void LockBuffer(int buffer = 0)
@@ -668,13 +659,25 @@ public static partial class Commands
         }
     }
 
+    private static BlitzPixelBuffer? Draw_GetTargetForWrite(bool overwrite = false)
+    {
+        var target = TryGetBuffer(_currentBuffer);
+        if (target is { GpuBackingActive: true })
+            Run(() =>
+            {
+                if (!overwrite) target.EnsureCpuPixelsMain();
+                MarkMeshesUsingBufferDirtyMain(target);
+            });
+        return target;
+    }
+
     public static void Cls()
     {
         byte r, g, b;
         lock (_drawLock) { r = _drawClsR; g = _drawClsG; b = _drawClsB; }
         if (_currentBuffer != BackBufferHandle)
         {
-            TryGetBuffer(_currentBuffer)?.Clear(r, g, b, 255);
+            Draw_GetTargetForWrite(overwrite: true)?.Clear(r, g, b, 255);
             return;
         }
         _rendered3DThisFrame = false;
@@ -693,7 +696,7 @@ public static partial class Commands
         lock (_drawLock) { r = _drawColorR; g = _drawColorG; b = _drawColorB; }
         if (_currentBuffer != BackBufferHandle)
         {
-            TryGetBuffer(_currentBuffer)?.FillRect(x, y, width, height, solid != 0, r, g, b);
+            Draw_GetTargetForWrite()?.FillRect(x, y, width, height, solid != 0, r, g, b);
             return;
         }
         lock (_drawLock) _drawPending.Add(BlitzDrawOp.Rect(x, y, width, height, solid, r, g, b));
@@ -705,7 +708,7 @@ public static partial class Commands
         lock (_drawLock) { r = _drawColorR; g = _drawColorG; b = _drawColorB; }
         if (_currentBuffer != BackBufferHandle)
         {
-            TryGetBuffer(_currentBuffer)?.DrawLine(x1, y1, x2, y2, r, g, b);
+            Draw_GetTargetForWrite()?.DrawLine(x1, y1, x2, y2, r, g, b);
             return;
         }
         lock (_drawLock) _drawPending.Add(BlitzDrawOp.Line(x1, y1, x2, y2, r, g, b));
@@ -718,7 +721,7 @@ public static partial class Commands
         lock (_drawLock) { r = _drawColorR; g = _drawColorG; b = _drawColorB; }
         if (_currentBuffer != BackBufferHandle)
         {
-            TryGetBuffer(_currentBuffer)?.DrawOval(x, y, width, height, solid != 0, r, g, b);
+            Draw_GetTargetForWrite()?.DrawOval(x, y, width, height, solid != 0, r, g, b);
             return;
         }
         lock (_drawLock) _drawPending.Add(BlitzDrawOp.Oval(x, y, width, height, solid, r, g, b));
@@ -730,7 +733,7 @@ public static partial class Commands
         lock (_drawLock) { r = _drawColorR; g = _drawColorG; b = _drawColorB; }
         if (_currentBuffer != BackBufferHandle)
         {
-            TryGetBuffer(_currentBuffer)?.Plot(x, y, r, g, b);
+            Draw_GetTargetForWrite()?.Plot(x, y, r, g, b);
             return;
         }
         lock (_drawLock) _drawPending.Add(BlitzDrawOp.Plot(x, y, r, g, b));
@@ -745,7 +748,7 @@ public static partial class Commands
 
         if (_currentBuffer != BackBufferHandle)
         {
-            var buf = TryGetBuffer(_currentBuffer);
+            var buf = Draw_GetTargetForWrite();
             if (buf == null) return;
             Run(() => Draw_RasterizeTextToBufferMain(buf, font, x, y, text, centreX != 0, centreY != 0, r, g, b));
             return;
@@ -993,7 +996,7 @@ public static partial class Commands
         int dx = x - rec.HandleX, dy = y - rec.HandleY;
         if (_currentBuffer != BackBufferHandle)
         {
-            TryGetBuffer(_currentBuffer)?.CopyRectFrom(buf.Rgba, buf.Width, buf.Height, 0, 0, buf.Width, buf.Height, dx, dy,
+            Draw_GetTargetForWrite()?.CopyRectFrom(buf.Rgba, buf.Width, buf.Height, 0, 0, buf.Width, buf.Height, dx, dy,
                 rawCopy: opaque, colorKey: !opaque && buf.ColorKeyEnabled, maskR: buf.MaskR, maskG: buf.MaskG, maskB: buf.MaskB, srcHasAlpha: !opaque && buf.HasSourceAlpha);
             return;
         }
@@ -1017,7 +1020,7 @@ public static partial class Commands
         int dx = x - rec.HandleX, dy = y - rec.HandleY;
         if (_currentBuffer != BackBufferHandle)
         {
-            TryGetBuffer(_currentBuffer)?.CopyRectFrom(buf.Rgba, buf.Width, buf.Height, sx, sy, sw, sh, dx, dy,
+            Draw_GetTargetForWrite()?.CopyRectFrom(buf.Rgba, buf.Width, buf.Height, sx, sy, sw, sh, dx, dy,
                 rawCopy: opaque, colorKey: !opaque && buf.ColorKeyEnabled, maskR: buf.MaskR, maskG: buf.MaskG, maskB: buf.MaskB, srcHasAlpha: !opaque && buf.HasSourceAlpha);
             return;
         }
@@ -1229,30 +1232,22 @@ public static partial class Commands
             host.AddChild(_displayLayer);
             _backIdx = 0;
             _hasPresentedFrame = false;
-            Draw_ApplyViewportSettingsMain();
         }
         else
         {
-            for (int i = 0; i < 2; i++)
-            {
-                if (_vp[i] != null && GodotObject.IsInstanceValid(_vp[i]!) && _vp[i]!.Size != size)
-                    _vp[i]!.Size = size;
-            }
+            // The other slot is still on screen. Resizing it before the next
+            // Flip would replace its presented texture with a fresh render target.
+            if (_vp[_backIdx] is { } back && GodotObject.IsInstanceValid(back) && back.Size != size)
+                back.Size = size;
             if (_displayRect != null && GodotObject.IsInstanceValid(_displayRect))
                 _displayRect.Size = new Vector2(targetW, targetH);
         }
+        Draw_ApplyBackViewportSettingsMain();
     }
 
     internal static void Draw_ApplyViewportSettingsMain()
     {
-        for (int i = 0; i < 2; i++)
-        {
-            if (_vp[i] != null && GodotObject.IsInstanceValid(_vp[i]!))
-            {
-                _vp[i]!.DebugDraw = _viewportDebugDraw;
-                _vp[i]!.Msaa3D = _viewportMsaa;
-            }
-        }
+        Draw_ApplyBackViewportSettingsMain();
         // Keep the pre-pass viewports alive: GPU-backed texture buffers render inside them.
         if (_gpuCopySrcVp != null && GodotObject.IsInstanceValid(_gpuCopySrcVp))
         {
@@ -1264,6 +1259,13 @@ public static partial class Commands
             _scratchVp.DebugDraw = _viewportDebugDraw;
             _scratchVp.Msaa3D = _viewportMsaa;
         }
+    }
+
+    private static void Draw_ApplyBackViewportSettingsMain()
+    {
+        if (_vp[_backIdx] is not { } back || !GodotObject.IsInstanceValid(back)) return;
+        if (back.DebugDraw != _viewportDebugDraw) back.DebugDraw = _viewportDebugDraw;
+        if (back.Msaa3D != _viewportMsaa) back.Msaa3D = _viewportMsaa;
     }
 
     internal static void Draw_SyncCameraToSubViewportMain(Camera3D dst, int srcCameraId)
@@ -1514,8 +1516,7 @@ public static partial class Commands
         // This path clears the destination. Only use it when the copy replaces
         // the whole texture or a full-screen capture has known black padding.
         bool fillsTarget = dx == 0 && dy == 0 && cw == dstBuf.Width && ch == dstBuf.Height;
-        bool preservesPadding = wholeScreen && dstBuf.OpaqueBlackPadding &&
-            (!dstBuf.ScreenCopy.HasValue || dstBuf.ScreenCopy == region);
+        bool preservesPadding = wholeScreen && dstBuf.HasBlackPadding(region);
         if (dstBuf.Locked || dstBuf.GenerateMipmaps || dstBuf.ColorKeyEnabled ||
             (!fillsTarget && !preservesPadding) || (!hasCamera && !wholeScreen)) return false;
         // Blitz semantics: a BackBuffer copy includes the 2D drawn so far (e.g. the

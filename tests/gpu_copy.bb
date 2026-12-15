@@ -72,6 +72,18 @@ For x = 0 To 3
         If ReadPixel(x,y,TextureBuffer(embedded)) <> ReadPixel(x,y,TextureBuffer(reference)) Then RuntimeError "Model texture readback mismatch"
     Next
 Next
+FreeEntity model
+HideEntity source
+HideEntity copyL
+HideEntity copyR
+CameraViewport cam, 0, 0, 320, 240
+lightmapped = LoadMesh("lightmap_uv2.b3d")
+EntityFX lightmapped, 17
+RenderWorld
+CopyRect 0, 0, 320, 240, 0, 0, BackBuffer(), TextureBuffer(tex)
+; Read before Flip, while the source viewport and its blit are pending.
+Expect ReadPixel(160, 120, TextureBuffer(tex)) And $FFFFFF, $0000FF, "B3D lightmap did not use UV2"
+
 Print "Godot GPU copy checks passed"
 End
 

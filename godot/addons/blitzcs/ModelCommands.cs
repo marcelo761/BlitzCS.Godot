@@ -103,6 +103,7 @@ public static partial class Commands
             var tr = new BlitzTextureRecord(name, flags, [buf])
             {
                 Blend = b3dTex.Blend,
+                CoordSet = (b3dTex.Flags & 0x10000) != 0 ? 1 : 0,
                 OffsetU = b3dTex.Position.X,
                 OffsetV = b3dTex.Position.Y,
                 ScaleU = b3dTex.Scale.X == 0 ? 1f : b3dTex.Scale.X,

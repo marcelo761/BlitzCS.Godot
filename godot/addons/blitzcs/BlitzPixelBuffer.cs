@@ -51,7 +51,10 @@ internal sealed class BlitzPixelBuffer
     private Camera3D? _gpuTargetCam;
     private SubViewport? _gpuCamSrcVp;
     private SubViewport? _gpuSourceVp;
+    private Rect2I _gpuSourceRegion;
+    private Vector2I _gpuDestination;
     private TextureRect? _gpuBlitRect;
+    private ColorRect? _gpuBlitBackground;
     private AtlasTexture? _gpuBlitAtlas;
     internal bool GpuBackingActive { get; private set; }
     internal bool CpuPixelsStale { get; private set; }
@@ -81,6 +84,31 @@ internal sealed class BlitzPixelBuffer
     internal bool OpaqueBlackPadding { get; set; }
     internal Rect2I? ScreenCopy { get; set; }
     internal Vector3? SolidRgb { get; private set; }
+
+    internal bool HasBlackPadding(Rect2I region)
+    {
+        if (OpaqueBlackPadding && (!ScreenCopy.HasValue || ScreenCopy == region)) return true;
+        if (CpuPixelsStale || _rgba == null) return false;
+
+        var pixels = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(_rgba.AsSpan());
+        const uint opaqueBlack = 0xff000000; // RGBA8 on the supported little-endian platforms.
+        int right = region.End.X;
+        int bottom = region.End.Y;
+        for (int y = 0; y < Height; y++)
+        {
+            var row = pixels.Slice(y * Width, Width);
+            if (y < region.Position.Y || y >= bottom)
+            {
+                if (row.ContainsAnyExcept(opaqueBlack)) return false;
+            }
+            else if (row[..region.Position.X].ContainsAnyExcept(opaqueBlack) ||
+                     row[right..].ContainsAnyExcept(opaqueBlack))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
 
     public void MarkDirty()
     {
@@ -139,6 +167,7 @@ internal sealed class BlitzPixelBuffer
                 TransparentBg = false,
                 Disable3D = true
             };
+            _gpuBlitBackground = null;
             _gpuBlitRect = new TextureRect
             {
                 Name = $"BlitzTexBlitRect_{Handle}",
@@ -178,13 +207,31 @@ internal sealed class BlitzPixelBuffer
             _gpuBlitAtlas.Region = new Rect2(sx, sy, sw, sh);
             _gpuBlitRect!.Texture = _gpuBlitAtlas;
         }
+        bool hasPadding = dx != 0 || dy != 0 || sw != Width || sh != Height;
+        if (hasPadding && _gpuBlitBackground == null)
+        {
+            _gpuBlitBackground = new ColorRect
+            {
+                Color = Colors.Black,
+                MouseFilter = Control.MouseFilterEnum.Ignore,
+                ZIndex = -1
+            };
+            _gpuTargetVp.AddChild(_gpuBlitBackground);
+        }
+        if (_gpuBlitBackground != null)
+        {
+            _gpuBlitBackground.Visible = hasPadding;
+            _gpuBlitBackground.Size = new Vector2(Width, Height);
+        }
         _gpuBlitRect.Visible = true;
         _gpuBlitRect.Position = new Vector2(dx, dy);
         _gpuBlitRect.Size = new Vector2(sw, sh);
+        _gpuSourceRegion = new Rect2I(sx, sy, sw, sh);
+        _gpuDestination = new Vector2I(dx, dy);
         _gpuTargetVp.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
         ScreenCopy = null;
         SolidRgb = null;
-        OpaqueBlackPadding = dx != 0 || dy != 0 || sw != Width || sh != Height;
+        OpaqueBlackPadding = hasPadding;
         GpuBackingActive = true;
         CpuPixelsStale = true;
         _rgba = null;
@@ -208,16 +255,29 @@ internal sealed class BlitzPixelBuffer
         if (DisplayServer.GetName() == "headless") return;
         Commands.InInternalForceDraw = true;
         Commands.ForceDrawCountSincePresent++;
-        bool directCameraPending = _gpuSourceVp != null && _gpuSourceVp == _gpuCamSrcVp &&
-            _gpuSourceVp.RenderTargetUpdateMode == SubViewport.UpdateMode.Once;
+        // A nested blit may still hold the previous frame until the next normal
+        // draw. A synchronous CPU read can reconstruct it from its source pass.
+        var pendingSource = _gpuSourceVp is { } source && GodotObject.IsInstanceValid(source) &&
+            source.RenderTargetUpdateMode == SubViewport.UpdateMode.Once ? source : null;
         try { RenderingServer.ForceDraw(false); }
         finally { Commands.InInternalForceDraw = false; }
-        using var img = (directCameraPending ? _gpuCamSrcVp! : _gpuTargetVp).GetTexture().GetImage();
+        using var img = (pendingSource ?? _gpuTargetVp).GetTexture().GetImage();
         if (img == null || img.IsEmpty()) return;
         if (img.GetFormat() != Godot.Image.Format.Rgba8) img.Convert(Godot.Image.Format.Rgba8);
         if (img.HasMipmaps()) img.ClearMipmaps();
         byte[] data = img.GetData();
-        if (data.Length == checked(Width * Height * 4))
+        if (pendingSource != null && (_gpuSourceRegion != new Rect2I(0, 0, Width, Height) ||
+            _gpuDestination != Vector2I.Zero || img.GetWidth() != Width || img.GetHeight() != Height))
+        {
+            // Match the GPU blit's opaque black border without changing its backing.
+            var snapshot = new BlitzPixelBuffer(0, Width, Height);
+            snapshot.Clear(0, 0, 0);
+            snapshot.CopyRectFrom(data, img.GetWidth(), img.GetHeight(),
+                _gpuSourceRegion.Position.X, _gpuSourceRegion.Position.Y,
+                _gpuSourceRegion.Size.X, _gpuSourceRegion.Size.Y, _gpuDestination.X, _gpuDestination.Y, rawCopy: true);
+            Rgba = snapshot.Rgba;
+        }
+        else if (data.Length == checked(Width * Height * 4))
             Rgba = data;
         else
             CopyRectFrom(data, img.GetWidth(), img.GetHeight(), 0, 0, Math.Min(Width, img.GetWidth()), Math.Min(Height, img.GetHeight()), 0, 0, rawCopy: true);
@@ -257,6 +317,7 @@ internal sealed class BlitzPixelBuffer
             .Fill(System.Runtime.InteropServices.MemoryMarshal.Read<uint>(pixel));
         MarkDirty();
         SolidRgb = new Vector3(r / 255f, g / 255f, b / 255f);
+        OpaqueBlackPadding = r == 0 && g == 0 && b == 0 && a == 255;
     }
 
     public void Plot(int x, int y, byte r, byte g, byte b, byte a = 255)
@@ -543,6 +604,7 @@ internal sealed class BlitzPixelBuffer
         _maskedTexture = null;
         _gpuBlitAtlas = null;
         _gpuBlitRect = null;
+        _gpuBlitBackground = null;
         _gpuTargetCam = null;
         _gpuTargetVp = null;
         GpuBackingActive = false;
