@@ -3,8 +3,95 @@
 import csv
 import glob
 import os
+import struct
 import sys
-from PIL import Image
+import zlib
+
+try:
+    from PIL import Image
+except ModuleNotFoundError:
+    Image = None
+
+
+def _paeth(a, b, c):
+    p = a + b - c
+    pa = abs(p - a)
+    pb = abs(p - b)
+    pc = abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    return b if pb <= pc else c
+
+
+class _PngRgbImage:
+    """Minimal stdlib PNG reader (8-bit RGB/RGBA, non-interlaced) for headless environments without Pillow."""
+
+    def __init__(self, path):
+        with open(path, "rb") as handle:
+            data = handle.read()
+        if data[:8] != b"\x89PNG\r\n\x1a\n":
+            raise ValueError(f"Not a PNG file: {path}")
+        pos = 8
+        idat = []
+        width = height = bit_depth = color_type = interlace = 0
+        while pos < len(data):
+            length, kind = struct.unpack(">I4s", data[pos:pos + 8])
+            chunk = data[pos + 8:pos + 8 + length]
+            pos += 12 + length
+            if kind == b"IHDR":
+                width, height, bit_depth, color_type, _, _, interlace = struct.unpack(">IIBBBBB", chunk)
+            elif kind == b"IDAT":
+                idat.append(chunk)
+            elif kind == b"IEND":
+                break
+        if bit_depth != 8 or color_type not in (2, 6) or interlace != 0:
+            raise ValueError(
+                f"Unsupported PNG format in {path}: depth={bit_depth}, type={color_type}, interlace={interlace}"
+            )
+        channels = 3 if color_type == 2 else 4
+        stride = width * channels
+        raw = zlib.decompress(b"".join(idat))
+        rows = []
+        prev = bytearray(stride)
+        offset = 0
+        for _ in range(height):
+            flt = raw[offset]
+            offset += 1
+            row = bytearray(raw[offset:offset + stride])
+            offset += stride
+            if flt == 1:
+                for i in range(channels, stride):
+                    row[i] = (row[i] + row[i - channels]) & 0xFF
+            elif flt == 2:
+                for i in range(stride):
+                    row[i] = (row[i] + prev[i]) & 0xFF
+            elif flt == 3:
+                for i in range(stride):
+                    left = row[i - channels] if i >= channels else 0
+                    row[i] = (row[i] + ((left + prev[i]) >> 1)) & 0xFF
+            elif flt == 4:
+                for i in range(stride):
+                    left = row[i - channels] if i >= channels else 0
+                    up_left = prev[i - channels] if i >= channels else 0
+                    row[i] = (row[i] + _paeth(left, prev[i], up_left)) & 0xFF
+            elif flt != 0:
+                raise ValueError(f"Unsupported PNG filter {flt} in {path}")
+            rows.append(row)
+            prev = row
+        self._channels = channels
+        self._rows = rows
+
+    def getpixel(self, pt):
+        x, y = pt
+        idx = x * self._channels
+        row = self._rows[y]
+        return (row[idx], row[idx + 1], row[idx + 2])
+
+
+def open_rgb(path):
+    if Image is not None:
+        return Image.open(path).convert("RGB")
+    return _PngRgbImage(path)
 
 
 def close_rgb(actual, expected, tol=3):
@@ -53,7 +140,7 @@ def main():
 
     def sample_flip(flip_num, pt):
         assert flip_num in by_flip, f"Missing internal FramePostDraw dump for flip {flip_num}"
-        im = Image.open(by_flip[flip_num][0]).convert("RGB")
+        im = open_rgb(by_flip[flip_num][0])
         return im.getpixel(pt)
 
     # Part A: Blend accuracy over 3D
@@ -77,7 +164,7 @@ def main():
     for flip_num in range(8, 13):
         assert flip_num in by_flip, f"Missing Part B dumps for flip {flip_num}"
         for p in by_flip[flip_num]:
-            im = Image.open(p).convert("RGB")
+            im = open_rgb(p)
             hud = im.getpixel((320, 40))
             bg = im.getpixel((10, 240))
             assert close_rgb(hud, (0, 240, 0)), f"Partial frame / missing HUD in {p}: hud={hud}"
