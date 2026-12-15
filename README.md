@@ -1,12 +1,12 @@
 # BlitzCS for Godot .NET
 
-Run unmodified BlitzBasic / Blitz3D programs inside Godot 4.7 .NET scenes. This repository holds the Godot add-on, the host project and its tests. The compiler and runtime come from [BlitzCS](https://github.com/marcelo761/BlitzCS), included as a Git submodule.
+Run unmodified BlitzBasic / Blitz3D programs inside Godot .NET scenes (4.7.2 or later). This repository holds the Godot add-on, the host project and its tests. The compiler and runtime come from [BlitzCS](https://github.com/marcelo761/BlitzCS), included as a Git submodule.
 
 This experimental desktop add-on runs a trusted BlitzBasic entry point in a Godot scene. It includes a sample project and a compiler. The host uses Godot's own rendering, input, 2D overlay and audio nodes. The legacy scene graph supplies transforms, collision detection and polygon picking.
 
 ## Install in an existing Godot project
 
-Use Godot **4.7.2 .NET** or **4.8 .NET** and the **.NET 10 SDK** on Linux or Windows. The project needs a C# solution targeting `net10.0`. In the editor, use **Project → Tools → C# → Create C# Solution** if the project has no solution yet.
+Use Godot **4.7.2 .NET or later** and the **.NET 10 SDK** on Linux or Windows. The project needs a C# solution targeting `net10.0`. In the editor, use **Project → Tools → C# → Create C# Solution** if the project has no solution yet.
 
 1. Extract `BlitzCS-Addon.zip` into the directory containing `project.godot`. If the project already has a `Directory.Build.targets`, leave it in place and merge the packaged `Import` element into it when extracting. That import supplies the BlitzCS assemblies to the C# build.
 2. Build using the editor's **Build** button, then enable **BlitzCS** under **Project → Project Settings → Plugins**. The plugin stays enabled as a project setting.
