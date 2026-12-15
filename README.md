@@ -6,13 +6,26 @@ This experimental desktop add-on runs a trusted BlitzBasic entry point in a Godo
 
 ## Install in an existing Godot project
 
-Use Godot **4.7.2 .NET** and the **.NET 10 SDK** on Linux or Windows. The project needs a C# solution targeting `net10.0`. In the editor, use **Project → Tools → C# → Create C# Solution** if the project has no solution yet.
+Use Godot **4.7.2 .NET** or **4.8 .NET** and the **.NET 10 SDK** on Linux or Windows. The project needs a C# solution targeting `net10.0`. In the editor, use **Project → Tools → C# → Create C# Solution** if the project has no solution yet.
 
 1. Extract `BlitzCS-Addon.zip` into the directory containing `project.godot`. If the project already has a `Directory.Build.targets`, leave it in place and merge the packaged `Import` element into it when extracting. That import supplies the BlitzCS assemblies to the C# build.
 2. Build using the editor's **Build** button, then enable **BlitzCS** under **Project → Project Settings → Plugins**. The plugin stays enabled as a project setting.
 3. Use **Project → Tools → Import Blitz3D Project…** and select the main `.bb` file. Use **Run Blitz3D Project** in the same menu to launch the selected game. F5 continues to run your project's configured main scene.
 
 To host BASIC inside your own scene, attach `BlitzGame.cs` to a Node3D or instance `addons/blitzcs/BlitzGame.tscn`. Set **Source** to choose a specific file. Leave it blank to follow the import selection. Disable **Quit On End** and connect **Finished** to return to your scene. Free the node before starting another BASIC session.
+
+## Edit BASIC in the Godot editor
+
+With the plugin enabled, `.bb` files are a BlitzBasic script language. The FileSystem dock lists them as scripts, and the Script workspace opens, checks and saves them. Saving keeps Latin-1 text and CRLF line endings. Errors appear on their BASIC line, and the member list shows the file's functions.
+
+The editor checks a file according to its role:
+- The imported project's main file is checked as a whole Blitz3D program, with the same commands as **Import** and **Run**.
+- A file that the main file includes is checked in place inside that program, including unsaved edits.
+- Other files in the game's folder get a syntax check. Any other `.bb` file is a scene behaviour.
+
+A scene behaviour drives real Godot nodes with Blitz3D entity commands. Add a **BlitzBehaviour** node as a child of a Node3D and set its **Source** to a `.bb` file. Top-level statements run once, then `OnReady()`, then `OnProcess(delta#)` every frame. `Self()` is the node named by **Target Path** (the parent by default). `PositionEntity`, `MoveEntity`, `TurnEntity`, `RotateEntity`, `ScaleEntity`, `EntityX/Y/Z` and `EntityPitch/Yaw/Roll` follow Blitz3D's left-handed axes and match the BlitzCS scene graph. `FindNode`, `NodeProperty` and `SetNodeProperty` reach other nodes and their properties. Behaviours get math, string and these node commands, not the legacy window, scene graph or audio. A runtime error names the BASIC file and line, and a loop that runs for more than 5 seconds is stopped.
+
+Godot lets only GDExtension create script instances, so a `.bb` file cannot be a node's own script from C#. The BlitzBehaviour node is the attachment point instead.
 
 ## Open the standalone project
 
@@ -30,7 +43,7 @@ Godot handles standard audio. Programs using explicit `FSOUND_*` calls need SDL3
 
 ## Build and test from source
 
-Clone this repository recursively, or run `git submodule update --init` in an existing checkout. Open `godot/project.godot` directly in the editor to develop the host. Use `python scripts/build.py` to create both ZIPs in `artifacts/`. Set `GODOT_BIN` to the Godot .NET executable or put it on PATH, then use `python scripts/test.py` to verify both packages, including installing the addon into a separate project. Set `BLITZ_TEST_EXPORT=1` to include the export smoke test for the current OS. On Linux, `BLITZ_TEST_GPU=1` runs the optional isolated Gamescope suite with Pillow.
+Clone this repository recursively, or run `git submodule update --init` in an existing checkout. Open `godot/project.godot` directly in the editor to develop the host. Use `python scripts/build.py` to create both ZIPs in `artifacts/`. Set `GODOT_BIN` to the Godot .NET executable or put it on PATH, then use `python scripts/test.py` to verify both packages, including installing the addon into a separate project. `python scripts/test_native.py` checks the script language and behaviours through the editor's Script workspace and play path, with private Godot settings. Set `BLITZ_TEST_EXPORT=1` to include the export smoke test for the current OS. On Linux, `BLITZ_TEST_GPU=1` runs the optional isolated Gamescope suite with Pillow.
 
 ## Run from the command line
 
@@ -70,7 +83,7 @@ For memory diagnostics, run with `--blitz-memdiag`. Every 200 flips the host for
 - File paths default to the selected game's directory. Asset lookup recognizes legacy separators and unambiguous case differences. Imported folders stay external to the project. The display mode list contains standard desktop sizes up to the current screen size.
 - Standard sounds use Godot audio players; explicit `FSOUND_*` calls use the `Blitz3DCS.Audio` mixer (SDL3 + libsndfile). Cross-platform shims cover common legacy Win32 window/focus/rect/memory calls (`api_GetDesktopWindow`, `api_GetFocus`, `api_GetClientRect`, `api_SetWindowLong`, `api_SetWindowPos`, `api_GetModuleFileName`, `GlobalMemoryStatus`, `SystemProperty`), ZIP archive calls (`ZlibWapi_*`), and `BlitzMovie_*` video playback (via `ffmpeg`/`ffprobe` when installed). Arbitrary external Windows DLLs remain unsupported and fail explicitly at compile time.
 - Unmodified SCP: Containment Breach (`Main.bb` + 23 includes, 564 host commands) imports directly via **Project → Tools → Import Blitz3D Project…** and has been verified on Linux x64 Godot Vulkan through launcher, main menu, level generation, 3D gameplay (both intro enabled and intro disabled), movement/mouselook, pause/resume, and return to main menu. This is a validated real-world compatibility test, not a claim of full playthrough or bug-free parity for every game event or shader effect.
-- Tested on Linux x64 (including automated GPU frame-stability, blend, texture-copy and vsync checks under headless `gamescope` via `python scripts/test.py`). Native Windows, mobile and web have not been validated.
+- Tested on Linux x64 (including automated GPU frame-stability, blend, texture-copy and vsync checks under headless `gamescope` via `python scripts/test.py`). On Windows x64, `scripts/test.py` passes headless with Godot 4.7.2 and `scripts/test_native.py` with Godot 4.7.2 and 4.8. Windows exports, GPU checks and SCP: Containment Breach gameplay have not been validated on Windows. Mobile and web have not been validated.
 
 ## License
 

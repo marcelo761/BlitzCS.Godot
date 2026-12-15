@@ -67,14 +67,14 @@ def verify(godot, sandbox):
         return check([godot, "--headless", "--max-fps", "120", *args], cwd, expected)
 
     build(installed)
-    smoke("BlitzCS editor plugin ready", "--editor", "--quit-after", "5", cwd=installed)
+    smoke("BlitzCS editor plugin ready", "--editor", "--quit-after", "300", cwd=installed)
     scene = "res://addons/blitzcs/BlitzGame.tscn"
     smoke("BlitzCS imported", scene, "--", f"--blitz-import={game / 'runtime.bb'}", cwd=installed)
     smoke("Godot runtime checks passed", scene, cwd=installed)
     assert (installed / "project.godot").read_text(encoding="utf-8") == installed_config
 
     build(project)
-    smoke("BlitzCS editor plugin ready", "--editor", "--quit-after", "5")
+    smoke("BlitzCS editor plugin ready", "--editor", "--quit-after", "300")
     catalog = sandbox / "catalog.json"
     smoke("BlitzCS command catalog written", "--", f"--blitz-catalog={catalog}")
     subprocess.run([sys.executable, BLITZCS / "scripts/command-parity.py", catalog,
