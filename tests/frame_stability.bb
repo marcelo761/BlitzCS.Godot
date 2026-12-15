@@ -1,6 +1,8 @@
 Graphics3D 640, 480, 32, 2
 SetBuffer BackBuffer()
 
+Collisions 1,2,2,2
+CheckFloor()
 cam = CreateCamera()
 CameraClsColor cam, 60, 120, 200
 CameraRange cam, 0.1, 100
@@ -107,6 +109,7 @@ Next
 FreeTexture blurTex
 
 ; --- Part C: 3D -> 2D Menu (no Cls, then Cls) -> 3D re-entry ---
+ClearWorld
 ; Flip 13: Pure 2D frame WITHOUT Cls (must clear to black, zero stale 3D, zero #4D4D4D gray)
 Color 255, 255, 255
 Text 16, 440, "menu-2d"
@@ -120,6 +123,11 @@ Rect 100, 100, 200, 150, 1
 Flip
 
 ; Flip 15: Re-enter 3D with green background
+CheckFloor()
+cam = CreateCamera()
+PositionEntity cam,0,0,-4
+cube = CreateCube()
+EntityFX cube,1
 CameraClsColor cam, 30, 180, 60
 EntityColor cube, 255, 255, 0
 RenderWorld
@@ -129,3 +137,21 @@ Flip
 Flip
 Print "Godot frame stability checks passed"
 End
+
+Function CheckFloor()
+    floorMesh = CreateCube()
+    ScaleEntity floorMesh,5,1,5
+    EntityType floorMesh,2
+    body = CreatePivot()
+    EntityRadius body,0.5
+    PositionEntity body,0,2,0
+    EntityType body,1
+    ResetEntity body
+    For tick = 1 To 71
+        TranslateEntity body,0,-0.05,0
+        UpdateWorld
+    Next
+    If CountCollisions(body) = 0 Or EntityY(body) < 1.4 Then RuntimeError "Floor collision lost"
+    FreeEntity body
+    FreeEntity floorMesh
+End Function

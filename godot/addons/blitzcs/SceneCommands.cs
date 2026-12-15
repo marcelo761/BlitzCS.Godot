@@ -185,7 +185,19 @@ public static partial class Commands
 
     private static void ClearNodes()
     {
-        foreach (var node in Nodes.Values) node.QueueFree();
+        // FreeEntity recursively removes children. Snapshot roots before invalidating IDs.
+        foreach (int root in Nodes.Keys.Where(id => Scene.GetParent(id) == 0).ToArray())
+            Scene.FreeEntity(root);
+        foreach (var node in Nodes.Values)
+        {
+            node.Visible = false;
+            node.GetParent()?.RemoveChild(node);
+            node.QueueFree();
+        }
+        if (_gpuCopySrcCam != null) _gpuCopySrcCam.Current = false;
+        _gpuCopySrcOverlay?.SetCommands(null);
+        _gpuCopySrcOverlayFlip = -1;
+        if (_gpuCopySrcVp != null) _gpuCopySrcVp.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
         Nodes.Clear();
         NodeSync.Clear();
         lastDrawn.Clear();
@@ -201,7 +213,6 @@ public static partial class Commands
         DirtyCollisions.Clear();
         DynamicSurfaces.Clear();
         Players.Clear();
-        LegacyScene.Current = new SceneGraph();
         triangles = 0;
         _rendered3DThisFrame = false;
         _lastRendered3DCameraId = 0;
@@ -210,6 +221,7 @@ public static partial class Commands
     private static void ResetScene()
     {
         ClearNodes();
+        LegacyScene.Current = new SceneGraph();
         ResetTexturesAndBrushes();
         width = height = nextSurface = 0;
         world = null;
