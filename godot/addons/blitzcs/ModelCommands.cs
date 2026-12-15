@@ -65,6 +65,26 @@ public static partial class Commands
         });
     }
 
+    // Only pixel storage is shared. Each model keeps its own blend and UV state.
+    private static readonly Dictionary<(string Path, int Flags, long Size, long Modified),
+        WeakReference<BlitzPixelBuffer>> ModelImages = [];
+
+    private static BlitzPixelBuffer? ModelImageMain(string path, int flags)
+    {
+        var file = new FileInfo(path);
+        var key = (file.FullName, flags & 14, file.Length, file.LastWriteTimeUtc.Ticks);
+        if (ModelImages.TryGetValue(key, out var weak) && weak.TryGetTarget(out var cached)) return cached;
+        using var raw = Draw_TryLoadRawImageMain(path);
+        if (raw == null || raw.GetWidth() <= 0 || raw.GetHeight() <= 0) return null;
+        bool alpha = (flags & 2) != 0 || raw.DetectAlpha() != Godot.Image.AlphaMode.None;
+        raw.Convert(Godot.Image.Format.Rgba8);
+        var buffer = RegisterBuffer(raw.GetWidth(), raw.GetHeight(), raw.GetData(), hasSourceAlpha: alpha,
+            colorKeyEnabled: (flags & 4) != 0, generateMipmaps: (flags & 8) != 0, expose: false);
+        buffer.ModelSource = true;
+        ModelImages[key] = new(buffer);
+        return buffer;
+    }
+
     private static BlitzMaterial[] BuildB3dMaterialsMain(B3dModel model, string path)
     {
         var texRecords = new BlitzTextureRecord?[model.Textures.Count];
@@ -77,18 +97,9 @@ public static partial class Commands
             var local = LegacyFiles.AssetPath(Path.Combine(dir, Path.GetFileName(name)));
             if (!File.Exists(local)) local = PathFor(name);
             if (!File.Exists(local)) continue;
-            using var raw = Draw_TryLoadRawImageMain(local);
-            if (raw == null || raw.GetWidth() <= 0 || raw.GetHeight() <= 0) continue;
-            int w = raw.GetWidth(), h = raw.GetHeight();
             int flags = Filters.Apply(name, b3dTex.Flags);
-            bool hasAlpha = (flags & 2) != 0 || raw.DetectAlpha() != Godot.Image.AlphaMode.None;
-            bool masked = (flags & 4) != 0;
-            bool mipmaps = (flags & 8) != 0;
-            raw.Convert(Godot.Image.Format.Rgba8);
-            // Embedded textures belong to the model. Only a BASIC handle returned by
-            // GetBrushTexture should keep their pixels alive after the last model goes away.
-            var buf = RegisterBuffer(w, h, raw.GetData(), hasSourceAlpha: hasAlpha,
-                colorKeyEnabled: masked, generateMipmaps: mipmaps, expose: false);
+            var buf = ModelImageMain(local, flags);
+            if (buf == null) continue;
             var tr = new BlitzTextureRecord(name, flags, [buf])
             {
                 Blend = b3dTex.Blend,

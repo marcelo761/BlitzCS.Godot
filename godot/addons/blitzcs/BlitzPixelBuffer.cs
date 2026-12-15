@@ -10,7 +10,26 @@ internal sealed class BlitzPixelBuffer
     public int Handle { get; }
     public int Width { get; private set; }
     public int Height { get; private set; }
-    public byte[] Rgba { get; private set; }
+    private byte[]? _rgba;
+    // Only immutable, non-public model frames can be GPU-only. A BASIC buffer
+    // always has its own CPU storage before it leaves the main thread.
+    internal bool ModelSource { get; set; }
+    internal int ResidentBytes => _rgba?.Length ?? 0;
+    public byte[] Rgba
+    {
+        get => _rgba ??= ReadModelPixelsMain();
+        private set => _rgba = value;
+    }
+
+    private byte[] ReadModelPixelsMain()
+    {
+        using var image = _opaqueTexture!.GetImage();
+        if (image == null || image.IsEmpty()) throw new InvalidOperationException("Missing model texture pixels.");
+        if (image.HasMipmaps()) image.ClearMipmaps();
+        return image.GetData();
+    }
+
+    internal byte[] CopyModelPixelsMain() => _rgba == null ? ReadModelPixelsMain() : (byte[])_rgba.Clone();
     public bool HasSourceAlpha { get; set; }
     public bool ColorKeyEnabled { get; set; }
     public byte MaskR { get; set; }
@@ -161,7 +180,6 @@ internal sealed class BlitzPixelBuffer
         _gpuBlitRect.Position = new Vector2(dx, dy);
         _gpuBlitRect.Size = new Vector2(sw, sh);
         _gpuTargetVp.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
-        OpaqueBlackPadding = false;
         ScreenCopy = null;
         SolidRgb = null;
         OpaqueBlackPadding = true;
@@ -448,6 +466,8 @@ internal sealed class BlitzPixelBuffer
             _opaqueW = Width;
             _opaqueH = Height;
         }
+        if (ModelSource && !ColorKeyEnabled && DisplayServer.GetName() != "headless")
+            _rgba = null;
         _opaqueDirty = false;
         Dirty = _maskedDirty;
         return _opaqueTexture;

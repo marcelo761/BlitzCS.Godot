@@ -36,11 +36,19 @@ For pass = 1 To 6
     model = LoadMesh("textured.b3d")
     If model = 0 Then RuntimeError "Textured B3D missing"
     If pass = 1 Then
+        other = LoadMesh("textured.b3d")
+        otherBrush = GetSurfaceBrush(GetSurface(other,1))
         material = GetSurfaceBrush(GetSurface(model,1))
         embedded = GetBrushTexture(material)
         FreeBrush material
         FreeEntity model
         If TextureWidth(embedded) <> 4 Or TextureBuffer(embedded) = 0 Then RuntimeError "Embedded texture lost"
+        original = ReadPixel(0,0,TextureBuffer(embedded))
+        WritePixel 0,0,original Xor $FFFFFF,TextureBuffer(embedded)
+        otherTex = GetBrushTexture(otherBrush)
+        If ReadPixel(0,0,TextureBuffer(otherTex)) <> original Then RuntimeError "Shared model texture was mutated"
+        FreeTexture otherTex
+        FreeBrush otherBrush
         FreeTexture embedded
     EndIf
     ClearWorld

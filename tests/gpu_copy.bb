@@ -45,6 +45,16 @@ Expect leftPx, $FF0000, "Left copy color"
 Expect rightPx, $00FF00, "Right copy color"
 Expect background, $1E1E1E, "Background color"
 
+; Read back an embedded image after its private CPU pixels have been released.
+model = LoadMesh("textured.b3d")
+mat = GetSurfaceBrush(GetSurface(model,1))
+embedded = GetBrushTexture(mat)
+reference = LoadTexture("GFX/tiny.dc")
+For x = 0 To 3
+    For y = 0 To 3
+        If ReadPixel(x,y,TextureBuffer(embedded)) <> ReadPixel(x,y,TextureBuffer(reference)) Then RuntimeError "Model texture readback mismatch"
+    Next
+Next
 Print "Godot GPU copy checks passed"
 End
 

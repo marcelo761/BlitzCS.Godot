@@ -460,6 +460,14 @@ public static partial class Commands
         if (tex == null) return 0;
         lock (_texLock)
         {
+            // Detach before exposing a mutable buffer, including when the original
+            // model texture is still used by another independently loaded mesh.
+            if (tex.Frames[0] is { ModelSource: true } source)
+            {
+                tex.Frames[0] = RegisterBuffer(source.Width, source.Height, source.CopyModelPixelsMain(),
+                    source.HasSourceAlpha, source.ColorKeyEnabled, source.GenerateMipmaps, expose: false);
+                MarkMeshesUsingTextureDirtyMain(tex);
+            }
             if (tex.PublicHandles++ == 0)
             {
                 lock (_drawLock)
