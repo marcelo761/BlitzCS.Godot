@@ -1,0 +1,63 @@
+name: Build and test
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  headless:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: true
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Godot 4.7.2 .NET (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="https://github.com/godotengine/godot-builds/releases/download/4.7.2-stable/Godot_v4.7.2-stable_mono_linux_x86_64.zip"
+          sha512="1855960b27ee3ef5e66e5e228cced69d55637b24334a7411162687dcd077d8f9f645348cdb8eae984bec8135d49ed855a1e3a16476786b8bce60774fd8402d13"
+          dest="${RUNNER_TEMP}/godot"
+          mkdir -p "${dest}"
+          curl -fsSL -o "${dest}/godot.zip" "${url}"
+          echo "${sha512}  ${dest}/godot.zip" | sha512sum -c -
+          unzip -q "${dest}/godot.zip" -d "${dest}"
+          root="${dest}/Godot_v4.7.2-stable_mono_linux_x86_64"
+          bin="${root}/Godot_v4.7.2-stable_mono_linux.x86_64"
+          chmod +x "${bin}"
+          echo "GODOT_BIN=${bin}" >> "${GITHUB_ENV}"
+          dotnet nuget add source "${root}/GodotSharp/Tools/nupkgs" --name GodotSharp || true
+      - name: Install Godot 4.7.2 .NET (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = 'https://github.com/godotengine/godot-builds/releases/download/4.7.2-stable/Godot_v4.7.2-stable_mono_win64.zip'
+          $expected = '79229fd112b0c9cbeab82363a4ef7be18ea70f1caf86bf912789335b136fbe7e01db0053a33461438c5da1c680c17bbb10040bd09bedc51221cd4423d0367757'
+          $dest = Join-Path $env:RUNNER_TEMP 'godot'
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          $zip = Join-Path $dest 'godot.zip'
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          $actual = (Get-FileHash -Path $zip -Algorithm SHA512).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Godot archive SHA-512 mismatch: expected $expected, got $actual" }
+          Expand-Archive -Path $zip -DestinationPath $dest -Force
+          $root = Join-Path $dest 'Godot_v4.7.2-stable_mono_win64'
+          $bin = Join-Path $root 'Godot_v4.7.2-stable_mono_win64_console.exe'
+          "GODOT_BIN=$bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          dotnet nuget add source (Join-Path $root 'GodotSharp\Tools\nupkgs') --name GodotSharp
+          if ($LASTEXITCODE -ne 0) { Write-Host 'GodotSharp NuGet source already registered or skipped.' }
+      - name: Run integration tests
+        run: python scripts/test.py
+      - name: Run native editor and behaviour tests
+        run: python scripts/test_native.py

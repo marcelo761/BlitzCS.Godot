@@ -45,7 +45,7 @@ Godot handles standard audio. Programs using explicit `FSOUND_*` calls need SDL3
 
 Building the ZIPs and running the tests need **Python 3.9 or later** in addition to Godot .NET and the .NET 10 SDK. Run it as `python` on Windows and as `python3` on most Linux distributions. The add-on, the standalone project and exported games never run Python.
 
-Clone this repository recursively, or run `git submodule update --init` in an existing checkout. Open `godot/project.godot` directly in the editor to develop the host. Use `python scripts/build.py` to create both ZIPs in `artifacts/`. Set `GODOT_BIN` to the Godot .NET executable or put it on PATH, then use `python scripts/test.py` to verify both packages, including installing the addon into a separate project. `python scripts/test_native.py` checks the script language and behaviours through the editor's Script workspace and play path, with private Godot settings. Set `BLITZ_TEST_EXPORT=1` to include the export smoke test for the current OS. On Linux, `BLITZ_TEST_GPU=1` runs the optional isolated Gamescope suite with Pillow.
+Clone this repository recursively, or run `git submodule update --init` in an existing checkout. Open `godot/project.godot` directly in the editor to develop the host. Use `python scripts/build.py` to create both ZIPs in `artifacts/`. Set `GODOT_BIN` to the Godot .NET executable or put it on PATH, then use `python scripts/test.py` to verify both packages, including installing the addon into a separate project. `python scripts/test_native.py` checks the script language and behaviours through the editor's Script workspace and play path. Both test scripts isolate Godot user settings automatically (`APPDATA`/`LOCALAPPDATA` on Windows and `XDG_*` on Linux). Set `BLITZ_TEST_EXPORT=1` to include the export smoke test for the current OS. On Linux, `BLITZ_TEST_GPU=1` runs the optional isolated Gamescope suite with Pillow. The [headless CI workflow](.github/workflows/ci.yml) downloads checksum-verified Godot 4.7.2 .NET and runs both suites on Linux and Windows.
 
 ## Run from the command line
 
@@ -97,7 +97,7 @@ These rough engineering estimates reflect the features implemented, tests run an
 - **Script workspace:** `.bb` files open, validate and save with their BASIC line numbers. There is no code completion, symbol lookup, debugger or formatter. Checking SCP: Containment Breach as a whole program takes about 0.6 seconds each time the editor checks a file.
 - **Behaviours:** a behaviour has math, string and 17 node commands. A `.bb` file cannot be a node's own script without GDExtension.
 - **Windows:** both test suites pass headless. Gameplay, GPU checks, exports and physical controllers have not been tested on Windows.
-- **Distribution:** [v0.1.0](https://github.com/marcelo761/BlitzCS.Godot/releases/tag/v0.1.0) publishes both ZIPs. The tests run by hand; the repository has no CI yet.
+- **Distribution:** [v0.1.0](https://github.com/marcelo761/BlitzCS.Godot/releases/tag/v0.1.0) publishes both ZIPs. [The headless CI workflow](.github/workflows/ci.yml) is configured for Linux and Windows with checksum-verified Godot 4.7.2 .NET and awaits a push to run on GitHub Actions.
 
 ## Compatibility limits
 
