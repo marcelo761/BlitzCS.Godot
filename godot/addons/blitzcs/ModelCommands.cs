@@ -60,7 +60,6 @@ public static partial class Commands
             }
             Scene.NameEntity(rec.EntityId, model.Root.Name);
             SyncMeshMain(rec);
-            SyncCollisionForMesh(rec);
             if (animated && player.Playback.SequenceCount > 0) Players.Add(rec.EntityId, player);
             return rec.EntityId;
         });

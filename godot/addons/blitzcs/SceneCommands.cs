@@ -185,9 +185,8 @@ public static partial class Commands
 
     private static void ClearNodes()
     {
-        // FreeEntity recursively removes children. Snapshot roots before invalidating IDs.
-        foreach (int root in Nodes.Keys.Where(id => Scene.GetParent(id) == 0).ToArray())
-            Scene.FreeEntity(root);
+        Scene.ClearEntities();
+        _collisionSelectionVersion = -1;
         foreach (var node in Nodes.Values)
         {
             node.Visible = false;
@@ -324,7 +323,8 @@ public static partial class Commands
                 dstMesh.ColorAlphaOnlyDirty = false;
                 if (copy is MeshInstance3D dstMi && Nodes[srcId] is MeshInstance3D srcMi)
                     dstMi.Mesh = srcMi.Mesh;
-                SyncCollisionForMesh(dstMesh);
+                // Inherited triangles carry the source surface IDs. Rebind them if selected.
+                dstMesh.HasCollisionGeometry = srcMesh.HasCollisionGeometry;
             }
             if (Players.TryGetValue(srcId, out var player)) Players.Add(dstId, player.Copy());
         }

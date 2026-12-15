@@ -112,6 +112,7 @@ internal sealed class BlitzMeshRecord
     public bool MaterialDirty;
     public bool ColorAlphaOnlyDirty;
     public bool CollisionDirty;
+    public bool HasCollisionGeometry;
     // False once CopyEntity shares this ArrayMesh with another entity: never mutate it in place.
     public bool OwnsUniqueMesh = true;
     // True only when CachedMaterials were built for this record alone and may be edited in place.
@@ -571,7 +572,6 @@ public static partial class Commands
         Face(new(-1, -1, -1), new(1, -1, -1), new(1, -1, 1), new(-1, -1, 1), new(0, -1, 0));
         MarkSurfaceDirty(s);
         SyncMeshMain(rec);
-        SyncCollisionForMesh(rec);
         return rec.EntityId;
     });
 
@@ -595,7 +595,6 @@ public static partial class Commands
         else for (int i = 0; i < verts.Length; i++) s.EditIndices().Add(i);
         MarkSurfaceDirty(s);
         SyncMeshMain(rec);
-        SyncCollisionForMesh(rec);
         return rec.EntityId;
     }
 
@@ -1103,31 +1102,48 @@ public static partial class Commands
         rec.ColorAlphaOnlyDirty = false;
     }
 
+    private static long _collisionSelectionVersion = -1;
+    private static readonly List<int> CollisionChanges = [];
+
     internal static void SyncDirtyCollisions()
     {
-        List<BlitzMeshRecord> batch;
-        lock (_dirtyLock)
+        // The BASIC worker owns the scene while synchronous main-thread commands are idle.
+        var scene = Scene;
+        CollisionChanges.Clear();
+        scene.TakeSelectionChanges(CollisionChanges);
+        if (_collisionSelectionVersion != scene.PolygonGeometrySelectionVersion)
         {
-            if (DirtyCollisions.Count == 0) return;
-            batch = new List<BlitzMeshRecord>(DirtyCollisions);
-            DirtyCollisions.Clear();
+            _collisionSelectionVersion = scene.PolygonGeometrySelectionVersion;
+            foreach (var rec in Meshes.Values) SyncCollisionForMesh(rec);
         }
-        for (int i = 0; i < batch.Count; i++)
+        else
         {
-            var rec = batch[i];
-            if (rec.CollisionDirty && Meshes.ContainsKey(rec.EntityId))
-                SyncCollisionForMesh(rec);
+            foreach (int id in CollisionChanges)
+                if (Meshes.TryGetValue(id, out var rec)) SyncCollisionForMesh(rec);
+            foreach (var rec in DirtyCollisions)
+                if (rec.CollisionDirty) SyncCollisionForMesh(rec);
         }
+        DirtyCollisions.Clear();
     }
 
     private static void SyncCollisionForMesh(BlitzMeshRecord rec)
     {
-        if (rec.PlaneSegments > 0)
+        bool dirty = rec.CollisionDirty;
+        rec.CollisionDirty = false;
+        if (rec.PlaneSegments > 0) return;
+        if (!Scene.RequiresPolygonCollisionOrPicking(rec.EntityId))
         {
-            rec.CollisionDirty = false;
+            if (rec.HasCollisionGeometry)
+            {
+                Scene.SetCollisionTriangles(rec.EntityId, []);
+                rec.HasCollisionGeometry = false;
+            }
             return;
         }
-        var tris = new List<SceneCollisionTriangle>();
+        if (!dirty && rec.HasCollisionGeometry) return;
+        int capacity = 0;
+        foreach (var surface in rec.Surfaces) capacity += surface.Indices.Count / 3;
+        var tris = new List<SceneCollisionTriangle>(capacity);
         foreach (var surf in rec.Surfaces)
         {
             for (int i = 0; i + 2 < surf.Indices.Count; i += 3)
@@ -1146,7 +1162,7 @@ public static partial class Commands
             }
         }
         Scene.SetCollisionTriangles(rec.EntityId, tris);
-        rec.CollisionDirty = false;
+        rec.HasCollisionGeometry = true;
     }
 
     private static NumMat BuildSpriteWorldMatrix(BlitzSpriteState sprite, NumMat entityWorld, NumMat cameraWorld)

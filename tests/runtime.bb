@@ -6,6 +6,14 @@ box = CreateCube()
 EntityPickMode box,2
 If LinePick(0.2,0.1,-5,0,0,10) <> box Then RuntimeError "Polygon picking failed"
 If PickedSurface() <> GetSurface(box,1) Then RuntimeError "Incorrect surface"
+EntityPickMode box,0
+If LinePick(0.2,0.1,-5,0,0,10) <> 0 Then RuntimeError "Stale polygon pick"
+EntityPickMode box,2
+clone = CopyEntity(box)
+PositionEntity clone,4,0,0
+If LinePick(4.2,0.1,-5,0,0,10) <> clone Then RuntimeError "Late polygon selection"
+If PickedSurface() <> GetSurface(clone,1) Then RuntimeError "Copied polygon points at original surface"
+FreeEntity clone
 FreeEntity box
 model = LoadMesh("Triangle.b3d")
 If model = 0 Then RuntimeError "Missing static model"
