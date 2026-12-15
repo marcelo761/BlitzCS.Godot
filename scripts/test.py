@@ -111,9 +111,14 @@ def verify(godot, sandbox):
     def smoke(expected, *args, cwd=project):
         return check([godot, "--headless", "--max-fps", "120", *args], cwd, expected, env=godot_env)
 
+    shutil.copy(ROOT / "tests/MouseProbe.cs", installed)
+    probe = (installed / "addons/blitzcs/BlitzGame.tscn").read_text(encoding="utf-8")
+    (installed / "MouseProbe.tscn").write_text(
+        probe.replace("addons/blitzcs/BlitzGame.cs", "MouseProbe.cs"), encoding="utf-8")
     build(installed)
     smoke("BlitzCS editor plugin ready", "--editor", "--quit-after", "300", cwd=installed)
     scene = "res://addons/blitzcs/BlitzGame.tscn"
+    smoke("Godot mouse checks passed", "res://MouseProbe.tscn", "--", f"--blitz-main={game / 'mouse.bb'}", cwd=installed)
     smoke("BlitzCS imported", scene, "--", f"--blitz-import={game / 'runtime.bb'}", cwd=installed)
     smoke("Godot runtime checks passed", scene, cwd=installed)
     assert (installed / "project.godot").read_text(encoding="utf-8") == installed_config

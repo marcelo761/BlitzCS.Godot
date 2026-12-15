@@ -23,6 +23,7 @@ public static partial class Commands
 
     private static int _inMouseX;
     private static int _inMouseY;
+    private static double _inFractionX, _inFractionY;
     private static int _inMouseWheel;
     private static double _inMouseWheelRemainder;
     private static int _inMouseXBaseline;
@@ -71,8 +72,11 @@ public static partial class Commands
                 {
                     if (captured || _inCaptured)
                     {
-                        _inMouseX = unchecked(_inMouseX + (int)MathF.Round(motionEvent.Relative.X));
-                        _inMouseY = unchecked(_inMouseY + (int)MathF.Round(motionEvent.Relative.Y));
+                        // ScreenRelative is independent of viewport stretch.
+                        var delta = motionEvent.ScreenRelative == Vector2.Zero
+                            ? motionEvent.Relative : motionEvent.ScreenRelative;
+                        _inMouseX += InWholePixels(delta.X, ref _inFractionX);
+                        _inMouseY += InWholePixels(delta.Y, ref _inFractionY);
                     }
                     else
                     {
@@ -157,6 +161,7 @@ public static partial class Commands
             _inMouseCount = 0;
             _inMouseX = 0;
             _inMouseY = 0;
+            _inFractionX = _inFractionY = 0;
             _inMouseWheel = 0;
             _inMouseWheelRemainder = 0.0;
             _inMouseXBaseline = 0;
@@ -183,6 +188,7 @@ public static partial class Commands
         {
             if (_inPointerVisible && !_inCaptured) return;
             wasCaptured = _inCaptured;
+            _inFractionX = _inFractionY = 0;
             _inPointerVisible = true;
             _inCaptured = false;
             rx = _inMouseX;
@@ -201,15 +207,18 @@ public static partial class Commands
 
     public static void HidePointer()
     {
+        InEnsureMousePos();
         lock (_inLock)
         {
             if (!_inPointerVisible) return;
             _inPointerVisible = false;
+            _inCaptured = true;
+            _inPendingWarp = false;
         }
         Run(() =>
         {
-            if (Input.MouseMode == Input.MouseModeEnum.Visible)
-                Input.MouseMode = Input.MouseModeEnum.Hidden;
+            if (DisplayServer.GetName() != "headless")
+                Input.MouseMode = Input.MouseModeEnum.Captured;
         });
     }
 
@@ -364,10 +373,11 @@ public static partial class Commands
         bool captureNow;
         lock (_inLock)
         {
+            // Translate the baseline with the virtual cursor, retaining unread motion.
+            _inMouseXBaseline = _inCaptured ? x - (_inMouseX - _inMouseXBaseline) : x;
+            _inMouseYBaseline = _inCaptured ? y - (_inMouseY - _inMouseYBaseline) : y;
             _inMouseX = x;
             _inMouseY = y;
-            _inMouseXBaseline = x;
-            _inMouseYBaseline = y;
             _inHasMousePos = true;
             captureNow = !_inPointerVisible;
             if (captureNow)
@@ -462,6 +472,14 @@ public static partial class Commands
         read = (read + 1) & (InQueueCapacity - 1);
         count--;
         return value;
+    }
+
+    private static int InWholePixels(float delta, ref double remainder)
+    {
+        remainder += delta;
+        int pixels = (int)remainder;
+        remainder -= pixels;
+        return pixels;
     }
 
     private static int InReadSpeed(int position, ref int baseline)
