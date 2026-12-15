@@ -37,6 +37,34 @@ def write_local_nuget(godot, *directories):
         (directory / "nuget.config").write_text(config, encoding="utf-8")
 
 
+def stage_export_templates(godot_env):
+    candidates = []
+    if configured := os.getenv("BLITZ_EXPORT_TEMPLATES"):
+        candidates.append(Path(configured))
+    candidates.append(Path.home() / ".cache/blitzcs/godot-templates")
+    if os.name == "nt":
+        if appdata := os.environ.get("APPDATA"):
+            candidates.append(Path(appdata) / "Godot/export_templates")
+        dest_root = Path(godot_env["APPDATA"]) / "Godot/export_templates"
+    else:
+        xdg_data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
+        candidates.append(xdg_data / "godot/export_templates")
+        dest_root = Path(godot_env["XDG_DATA_HOME"]) / "godot/export_templates"
+
+    source_root = next(
+        (root for root in candidates if root.is_dir() and any(root.glob("4.7.2*"))),
+        None,
+    )
+    if source_root is None:
+        raise FileNotFoundError(
+            "Godot 4.7.2 export templates not found. Set BLITZ_EXPORT_TEMPLATES or cache them under ~/.cache/blitzcs/godot-templates."
+        )
+    dest_root.mkdir(parents=True, exist_ok=True)
+    for template_dir in source_root.glob("4.7.2*"):
+        if template_dir.is_dir():
+            shutil.copytree(template_dir, dest_root / template_dir.name, dirs_exist_ok=True)
+
+
 def build(project):
     subprocess.run(["dotnet", "build", "--nologo"], cwd=project, check=True)
 
@@ -129,6 +157,7 @@ def verify(godot, sandbox):
         smoke("Godot frame stability checks passed", "--", f"--blitz-main={game / 'frame_stability.bb'}")
 
     if os.getenv("BLITZ_TEST_EXPORT") == "1":
+        stage_export_templates(godot_env)
         preset, binary = ("Windows Desktop", "Game.exe") if os.name == "nt" else ("Linux", "Game.x86_64")
         directory = sandbox / "Export"
         directory.mkdir()
@@ -139,7 +168,12 @@ def verify(godot, sandbox):
         shutil.copytree(game / "GFX", data / "GFX")
         for name in ("tone.ogg", "triangle.b3d"):
             shutil.copy(game / name, data)
-        check([directory / binary, "--headless"], directory, "Godot runtime checks passed")
+        run_binary = (
+            directory / "Game.console.exe"
+            if os.name == "nt" and (directory / "Game.console.exe").exists()
+            else directory / binary
+        )
+        check([run_binary, "--headless"], directory, "Godot runtime checks passed")
     smoke("BlitzCS compiled", "--", f"--blitz-bake={game}")
     (game / "runtime.bb").unlink()
     (game / "state.bb").unlink()
@@ -159,11 +193,19 @@ def verify_gpu(godot, project, sandbox, game, godot_env):
         ("vsync", "vsync", 0, []),
     ]
     for fixture, marker, fps, args in cases:
-        command = ["gamescope", "--backend", "headless", "-r", "60", "-W", "640", "-H", "480",
-                   "-w", "640", "-h", "480", "--", godot, "--display-driver", "x11",
-                   "--rendering-method", "mobile", "--rendering-driver", "vulkan",
-                   "--audio-driver", "Dummy", "--max-fps", str(fps), "--",
-                   f"--blitz-main={game / (fixture + '.bb')}", *args]
+        common = [
+            "--rendering-method", "mobile", "--rendering-driver", "vulkan",
+            "--audio-driver", "Dummy", "--max-fps", str(fps),
+        ]
+        target = ["--", f"--blitz-main={game / (fixture + '.bb')}", *args]
+        if os.name == "nt":
+            command = [godot, *common, "--resolution", "640x480", "--windowed", *target]
+        else:
+            command = [
+                "gamescope", "--backend", "headless", "-r", "60", "-W", "640", "-H", "480",
+                "-w", "640", "-h", "480", "--",
+                godot, "--display-driver", "x11", *common, *target,
+            ]
         log = check(command, project, f"Godot {marker} checks passed", env=godot_env, strict=False)
         if fixture == "animated_gpu":
             assert re.search(r"animUploads=[1-9]|animUploads=0\.[1-9]", log)
