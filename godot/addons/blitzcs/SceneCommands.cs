@@ -281,16 +281,17 @@ public static partial class Commands
         for (int i = 0; i < source.Length; i++)
         {
             int srcId = source[i], dstId = copies[i];
+            Meshes.TryGetValue(srcId, out var srcMesh);
+            if (srcMesh is { GeometryDirty: true } or { MaterialDirty: true })
+                SyncMeshMain(srcMesh);
             var copy = (Node3D)Nodes[srcId].Duplicate();
             copy.Visible = false;
             if (copy is Camera3D camCopy) camCopy.Current = false;
             Attach(copy, dstId);
             if (Cameras.TryGetValue(srcId, out var camState))
                 Cameras[dstId] = camState.Copy();
-            if (Meshes.TryGetValue(srcId, out var srcMesh))
+            if (srcMesh != null)
             {
-                if (srcMesh.GeometryDirty || srcMesh.MaterialDirty)
-                    SyncMeshMain(srcMesh);
                 // Source and copy now share one ArrayMesh and its materials.
                 srcMesh.OwnsUniqueMesh = false;
                 srcMesh.MaterialsExclusive = false;
@@ -629,6 +630,9 @@ public static partial class Commands
         return false;
     }
 
+    private static readonly List<(int Id, Camera3D Node, BlitzCameraState State)> ActivePerspective = [];
+    private static readonly List<(int Id, BlitzCameraState State)> ActiveOrthoOverlay = [];
+
     public static void RenderWorld(float tween = 1) => Run(() =>
     {
         long tStart = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -636,8 +640,10 @@ public static partial class Commands
         long tAfterMesh = System.Diagnostics.Stopwatch.GetTimestamp();
         Game.ProfSyncMeshMs += System.Diagnostics.Stopwatch.GetElapsedTime(tStart, tAfterMesh).TotalMilliseconds;
 
-        var activePerspective = new List<(int Id, Camera3D Node, BlitzCameraState State)>();
-        var activeOrthoOverlay = new List<(int Id, BlitzCameraState State)>();
+        var activePerspective = ActivePerspective;
+        var activeOrthoOverlay = ActiveOrthoOverlay;
+        activePerspective.Clear();
+        activeOrthoOverlay.Clear();
 
         foreach (var (id, st) in Cameras)
         {
@@ -741,6 +747,8 @@ public static partial class Commands
         Game.ProfRenderWorldMs += rwTotal;
         if (Host.ProfileFrames && rwTotal > 250)
             GD.Print($"[BLITZ_SLOWRW] flip={Game.Flips} totalMs={rwTotal:F0} meshMs={System.Diagnostics.Stopwatch.GetElapsedTime(tStart, tAfterMesh).TotalMilliseconds:F0} lastBatch={_lastSyncBatch} orthoMs={System.Diagnostics.Stopwatch.GetElapsedTime(tOrtho).TotalMilliseconds:F0} nodes={Nodes.Count} meshes={Meshes.Count} ortho={activeOrthoOverlay.Count} persp={activePerspective.Count}");
+        activePerspective.Clear();
+        activeOrthoOverlay.Clear();
     });
 
     private static void RenderOrthoOverlayPassMain(int camId, BlitzCameraState st)

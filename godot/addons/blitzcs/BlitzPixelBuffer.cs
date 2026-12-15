@@ -17,7 +17,7 @@ internal sealed class BlitzPixelBuffer
     internal int ResidentBytes => _rgba?.Length ?? 0;
     public byte[] Rgba
     {
-        get => _rgba ??= ReadModelPixelsMain();
+        get => _rgba ??= ModelSource ? ReadModelPixelsMain() : new byte[checked(Width * Height * 4)];
         private set => _rgba = value;
     }
 
@@ -50,6 +50,7 @@ internal sealed class BlitzPixelBuffer
     private SubViewport? _gpuTargetVp;
     private Camera3D? _gpuTargetCam;
     private SubViewport? _gpuCamSrcVp;
+    private SubViewport? _gpuSourceVp;
     private TextureRect? _gpuBlitRect;
     private AtlasTexture? _gpuBlitAtlas;
     internal bool GpuBackingActive { get; private set; }
@@ -96,7 +97,7 @@ internal sealed class BlitzPixelBuffer
     // Render a camera into its own viewport, then blit it into the target. Rendering
     // straight into the target would sample the target while it is the framebuffer when
     // the camera sees a surface using this texture (e.g. a security monitor).
-    internal void UpdateGpuCameraTargetMain(Node prePassRoot, World3D world3d, int srcCameraId)
+    internal void UpdateGpuCameraTargetMain(Node prePassRoot, World3D world3d, int srcCameraId, SubViewport frame)
     {
         if (_gpuCamSrcVp == null || !GodotObject.IsInstanceValid(_gpuCamSrcVp))
         {
@@ -122,6 +123,7 @@ internal sealed class BlitzPixelBuffer
         Commands.Draw_SyncCameraToSubViewportMain(_gpuTargetCam!, srcCameraId);
         _gpuCamSrcVp.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
         UpdateGpuBlitTargetMain(prePassRoot, _gpuCamSrcVp.GetTexture(), 0, 0, Width, Height, 0, 0);
+        OrderGpuPasses(_gpuCamSrcVp, frame);
     }
 
     internal void UpdateGpuBlitTargetMain(Node prePassRoot, Texture2D sourceTex, int sx, int sy, int sw, int sh, int dx, int dy)
@@ -182,15 +184,17 @@ internal sealed class BlitzPixelBuffer
         _gpuTargetVp.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
         ScreenCopy = null;
         SolidRgb = null;
-        OpaqueBlackPadding = true;
+        OpaqueBlackPadding = dx != 0 || dy != 0 || sw != Width || sh != Height;
         GpuBackingActive = true;
         CpuPixelsStale = true;
+        _rgba = null;
     }
 
     internal void OrderGpuPasses(SubViewport source, SubViewport frame)
     {
         // RenderingServer orders nested viewports before their consumers. Scene
         // tree sibling order alone can leave the presentation one frame behind.
+        _gpuSourceVp = source;
         var target = _gpuTargetVp!.GetViewportRid();
         RenderingServer.ViewportSetParentViewport(target, frame.GetViewportRid());
         RenderingServer.ViewportSetParentViewport(source.GetViewportRid(), target);
@@ -204,15 +208,17 @@ internal sealed class BlitzPixelBuffer
         if (DisplayServer.GetName() == "headless") return;
         Commands.InInternalForceDraw = true;
         Commands.ForceDrawCountSincePresent++;
+        bool directCameraPending = _gpuSourceVp != null && _gpuSourceVp == _gpuCamSrcVp &&
+            _gpuSourceVp.RenderTargetUpdateMode == SubViewport.UpdateMode.Once;
         try { RenderingServer.ForceDraw(false); }
         finally { Commands.InInternalForceDraw = false; }
-        using var img = _gpuTargetVp.GetTexture().GetImage();
+        using var img = (directCameraPending ? _gpuCamSrcVp! : _gpuTargetVp).GetTexture().GetImage();
         if (img == null || img.IsEmpty()) return;
         if (img.GetFormat() != Godot.Image.Format.Rgba8) img.Convert(Godot.Image.Format.Rgba8);
         if (img.HasMipmaps()) img.ClearMipmaps();
         byte[] data = img.GetData();
-        if (data.Length == Rgba.Length)
-            Buffer.BlockCopy(data, 0, Rgba, 0, Rgba.Length);
+        if (data.Length == checked(Width * Height * 4))
+            Rgba = data;
         else
             CopyRectFrom(data, img.GetWidth(), img.GetHeight(), 0, 0, Math.Min(Width, img.GetWidth()), Math.Min(Height, img.GetHeight()), 0, 0, rawCopy: true);
     }
@@ -532,6 +538,7 @@ internal sealed class BlitzPixelBuffer
             _gpuCamSrcVp.QueueFree();
         }
         _gpuCamSrcVp = null;
+        _gpuSourceVp = null;
         _opaqueTexture = null;
         _maskedTexture = null;
         _gpuBlitAtlas = null;

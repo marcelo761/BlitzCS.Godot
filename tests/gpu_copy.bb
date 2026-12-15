@@ -45,6 +45,23 @@ Expect leftPx, $FF0000, "Left copy color"
 Expect rightPx, $00FF00, "Right copy color"
 Expect background, $1E1E1E, "Background color"
 
+; A partial 3D copy must preserve the pixels outside the destination rectangle.
+patchTex = CreateTexture(32, 32)
+patchBuffer = TextureBuffer(patchTex)
+WritePixel 31, 31, $FFFF00FF, patchBuffer
+RenderWorld
+CopyRect 0, 0, 12, 12, 4, 4, BackBuffer(), patchBuffer
+Expect ReadPixel(31, 31, patchBuffer) And $FFFFFF, $FF00FF, "Partial 3D copy erased untouched pixels"
+
+; A small camera's render target must preserve its latest pixels across a CPU write.
+CameraViewport cam, 0, 0, 32, 32
+CameraClsColor cam, 12, 34, 56
+RenderWorld
+CopyRect 0, 0, 32, 32, 0, 0, BackBuffer(), patchBuffer
+WritePixel 31, 31, $FFFF00FF, patchBuffer
+Expect ReadPixel(0, 0, patchBuffer) And $FFFFFF, $0C2238, "CPU write discarded camera target pixels"
+Expect ReadPixel(31, 31, patchBuffer) And $FFFFFF, $FF00FF, "CPU write to camera target lost"
+
 ; Read back an embedded image after its private CPU pixels have been released.
 model = LoadMesh("textured.b3d")
 mat = GetSurfaceBrush(GetSurface(model,1))

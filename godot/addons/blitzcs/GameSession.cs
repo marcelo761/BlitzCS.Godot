@@ -58,10 +58,25 @@ internal sealed class GameSession(BlitzGame host, string source, string director
                 : BasicProgram.Compile(Source, directory, out Sources, out Bindings);
             stop.Token.ThrowIfCancellationRequested();
             BasicProgram.Execute(bytes, stop.Token);
+            if (deferredUpdates.Count > 0) Invoke(FlushDeferredUpdates);
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         catch (Exception error) { Error = error; }
         finally { Done = true; }
+    }
+
+    private const int MaxDeferredUpdates = 256;
+    private static readonly Action FlushDeferredUpdates = static () => { };
+    private readonly List<Action> deferredUpdates = new(MaxDeferredUpdates);
+
+    // These setters only change mesh state. Apply them in order before a
+    // synchronous command can observe that state or submit it to Godot.
+    internal void DeferMeshUpdate(Action update)
+    {
+        stop.Token.ThrowIfCancellationRequested();
+        deferredUpdates.Add(update);
+        if (deferredUpdates.Count == MaxDeferredUpdates)
+            Invoke(FlushDeferredUpdates);
     }
 
     internal void Invoke(Action action, bool yield = false)
@@ -161,7 +176,19 @@ internal sealed class GameSession(BlitzGame host, string source, string director
             var action = Interlocked.Exchange(ref request, null);
             if (action == null) { ProfPumpMainMs += Stopwatch.GetElapsedTime(start).TotalMilliseconds; return; }
             long actTs = Host.ProfileFrames ? Stopwatch.GetTimestamp() : 0;
-            try { action(); }
+            try
+            {
+                // The worker waits for a reply while the main thread drains this list.
+                if (deferredUpdates.Count > 0)
+                {
+                    try
+                    {
+                        foreach (var update in deferredUpdates) update();
+                    }
+                    finally { deferredUpdates.Clear(); }
+                }
+                action();
+            }
             catch (Exception error) { failure = ExceptionDispatchInfo.Capture(error); }
             if (Host.ProfileFrames)
             {

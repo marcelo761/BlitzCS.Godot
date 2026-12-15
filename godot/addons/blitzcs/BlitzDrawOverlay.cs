@@ -451,12 +451,21 @@ public static partial class Commands
             _currentBuffer = BackBufferHandle;
             return;
         }
+        BlitzPixelBuffer target;
         lock (_drawLock)
         {
-            if (!_buffers.ContainsKey(buffer))
+            if (!_buffers.TryGetValue(buffer, out target!))
                 throw new ArgumentException($"Graphics buffer {buffer} does not exist.", nameof(buffer));
-            _currentBuffer = buffer;
         }
+        // Subsequent 2D commands write directly into the selected CPU buffer.
+        if (target.GpuBackingActive)
+            Run(() =>
+            {
+                target.EnsureCpuPixelsMain();
+                target.MarkDirty();
+                MarkMeshesUsingBufferDirtyMain(target);
+            });
+        _currentBuffer = buffer;
     }
 
     public static void LockBuffer(int buffer = 0)
@@ -534,7 +543,11 @@ public static partial class Commands
         }
         BlitzPixelBuffer? buf;
         lock (_drawLock) _buffers.TryGetValue(resolved, out buf);
-        buf?.WriteArgb(x, y, argb);
+        if (buf == null || (uint)x >= (uint)buf.Width || (uint)y >= (uint)buf.Height) return;
+        bool wasGpuBacked = buf.GpuBackingActive;
+        if (buf.CpuPixelsStale) Run(buf.EnsureCpuPixelsMain);
+        buf.WriteArgb(x, y, argb);
+        if (wasGpuBacked) Run(() => MarkMeshesUsingBufferDirtyMain(buf));
     }
 
     public static void CopyPixel(int sx, int sy, int srcBuf, int dx, int dy, int dstBuf = 0) =>
@@ -617,7 +630,10 @@ public static partial class Commands
         BlitzPixelBuffer? dstBuf;
         lock (_drawLock) _buffers.TryGetValue(dstId, out dstBuf);
         if (dstBuf == null) return;
+        bool wasGpuBacked = dstBuf.GpuBackingActive;
+        if (dstBuf.CpuPixelsStale) Run(dstBuf.EnsureCpuPixelsMain);
         dstBuf.CopyRectFrom(srcRgba, srcW, srcH, sourceX, sourceY, copyWidth, copyHeight, destX, destY, rawCopy: true);
+        if (wasGpuBacked) Run(() => MarkMeshesUsingBufferDirtyMain(dstBuf));
         if (srcId == BackBufferHandle && fullScreenCopy)
             dstBuf.ScreenCopy = new Rect2I(destX, destY, copyWidth, copyHeight);
     }
@@ -1052,6 +1068,7 @@ public static partial class Commands
             {
                 var buf = TryGetBuffer(resolved);
                 if (buf == null) return 0;
+                if (buf.CpuPixelsStale) Run(buf.EnsureCpuPixelsMain);
                 rgba = buf.Rgba; w = buf.Width; h = buf.Height;
             }
             using var img = Godot.Image.CreateFromData(w, h, false, Godot.Image.Format.Rgba8, rgba);
@@ -1494,9 +1511,13 @@ public static partial class Commands
         bool wholeScreen = sx == 0 && sy == 0 && cw == width && ch == height &&
             dx >= 0 && dy >= 0 && dx <= dstBuf.Width - cw && dy <= dstBuf.Height - ch;
         var region = new Rect2I(dx, dy, cw, ch);
-        // A GPU blit clears its padding. Preserve existing pixels on partial CPU targets.
-        if (!hasCamera && (!wholeScreen || ((cw != dstBuf.Width || ch != dstBuf.Height) &&
-            (!dstBuf.OpaqueBlackPadding || (dstBuf.ScreenCopy.HasValue && dstBuf.ScreenCopy != region))))) return false;
+        // This path clears the destination. Only use it when the copy replaces
+        // the whole texture or a full-screen capture has known black padding.
+        bool fillsTarget = dx == 0 && dy == 0 && cw == dstBuf.Width && ch == dstBuf.Height;
+        bool preservesPadding = wholeScreen && dstBuf.OpaqueBlackPadding &&
+            (!dstBuf.ScreenCopy.HasValue || dstBuf.ScreenCopy == region);
+        if (dstBuf.Locked || dstBuf.GenerateMipmaps || dstBuf.ColorKeyEnabled ||
+            (!fillsTarget && !preservesPadding) || (!hasCamera && !wholeScreen)) return false;
         // Blitz semantics: a BackBuffer copy includes the 2D drawn so far (e.g. the
         // ortho blur overlay drawn by RenderWorld). The full-screen GPU path renders
         // those pending commands into the copy source; other paths fall back.
@@ -1524,14 +1545,15 @@ public static partial class Commands
         var camState = Cameras.GetValueOrDefault(_lastRendered3DCameraId);
         bool partialViewport = camState?.Viewport is { } vp && (vp.W < fullW || vp.H < fullH);
 
-        bool directCameraCopy = partialViewport && sx == 0 && sy == 0 && dx == 0 && dy == 0 && cw == dstBuf.Width && ch == dstBuf.Height;
+        bool directCameraCopy = partialViewport && sx == 0 && sy == 0 && fillsTarget &&
+            camState!.Viewport!.Value.W == cw && camState.Viewport.Value.H == ch;
         // A partial camera copy captures that camera's 3D only (as the CPU scratch path does);
         // other partial copies with pending 2D need the CPU path.
-        if (partialViewport && !directCameraCopy && pendingOverlay != null) return false;
+        if (partialViewport && !directCameraCopy) return false;
         if (directCameraCopy)
         {
             // Direct 3D camera render into the destination texture's GPU SubViewport (e.g. 512x512 security cam).
-            dstBuf.UpdateGpuCameraTargetMain(_prePassRoot, Host.GetWorld3D(), _lastRendered3DCameraId);
+            dstBuf.UpdateGpuCameraTargetMain(_prePassRoot, Host.GetWorld3D(), _lastRendered3DCameraId, _vp[_backIdx]!);
         }
         else
         {
@@ -1752,6 +1774,8 @@ public static partial class Commands
         for (int i = startIndex; i < ops.Count; i++)
         {
             var op = ops[i];
+            op.Buffer?.EnsureCpuPixelsMain();
+            op.Triangles?.Texture?.EnsureCpuPixelsMain();
             switch (op.Kind)
             {
                 case BlitzDrawOpKind.Clear:

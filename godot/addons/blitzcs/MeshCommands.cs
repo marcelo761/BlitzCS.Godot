@@ -679,24 +679,24 @@ public static partial class Commands
         return sprite;
     }
 
-    public static void ScaleSprite(int sprite, float xScale, float yScale) => Run(() =>
+    public static void ScaleSprite(int sprite, float xScale, float yScale) => Game.DeferMeshUpdate(() =>
     {
         if (Meshes.TryGetValue(sprite, out var m) && m.Sprite != null) { m.Sprite.XScale = xScale; m.Sprite.YScale = yScale; }
     });
-    public static void RotateSprite(int sprite, float angle) => Run(() =>
+    public static void RotateSprite(int sprite, float angle) => Game.DeferMeshUpdate(() =>
     {
         if (Meshes.TryGetValue(sprite, out var m) && m.Sprite != null) m.Sprite.Rotation = angle;
     });
-    public static void HandleSprite(int sprite, float x, float y) => Run(() =>
+    public static void HandleSprite(int sprite, float x, float y) => Game.DeferMeshUpdate(() =>
     {
         if (Meshes.TryGetValue(sprite, out var m) && m.Sprite != null) { m.Sprite.XHandle = x; m.Sprite.YHandle = y; }
     });
-    public static void SpriteViewMode(int sprite, int mode) => Run(() =>
+    public static void SpriteViewMode(int sprite, int mode) => Game.DeferMeshUpdate(() =>
     {
         if (Meshes.TryGetValue(sprite, out var m) && m.Sprite != null) m.Sprite.ViewMode = mode;
     });
 
-    public static void EntityColor(int entity, float red, float green, float blue) => Run(() =>
+    public static void EntityColor(int entity, float red, float green, float blue) => Game.DeferMeshUpdate(() =>
     {
         if (!Meshes.TryGetValue(entity, out var m)) return;
         var col = new Godot.Color(Rgb(red, green, blue), m.EntityMaterial.Color.A);
@@ -706,16 +706,17 @@ public static partial class Commands
         MarkMeshMaterialDirty(m, colorAlphaOnly: true);
     });
 
-    public static void EntityAlpha(int entity, float alpha) => Run(() =>
+    public static void EntityAlpha(int entity, float alpha) => Game.DeferMeshUpdate(() =>
     {
         if (!Meshes.TryGetValue(entity, out var m)) return;
         float clamped = Math.Clamp(alpha, 0f, 1f);
         if (m.HasEntityAlpha && MathF.Abs(m.EntityMaterial.Color.A - clamped) < 1e-5f) return;
-        bool wasTransparent = m.HasEntityAlpha && m.EntityMaterial.Color.A < 0.999f;
+        bool hadAlpha = m.HasEntityAlpha;
+        bool wasTransparent = m.EntityMaterial.Color.A < 0.999f;
         bool isTransparent = clamped < 0.999f;
         m.EntityMaterial.Color = new Godot.Color(m.EntityMaterial.Color.R, m.EntityMaterial.Color.G, m.EntityMaterial.Color.B, clamped);
         m.HasEntityAlpha = true;
-        MarkMeshMaterialDirty(m, colorAlphaOnly: wasTransparent == isTransparent);
+        MarkMeshMaterialDirty(m, colorAlphaOnly: hadAlpha && wasTransparent == isTransparent);
     });
 
     public static void EntityFX(int entity, int effects) => Run(() =>
@@ -784,14 +785,20 @@ public static partial class Commands
     // Shared materials are never edited in place (MaterialsExclusive stays false).
     private readonly record struct MaterialKey(
         Godot.Color Color, int Effects, int Blend, float Shininess, int Order,
-        BlitzMaterial Surface, BlitzTextureRecord? T0, int F0, BlitzTextureRecord? T1, int F1,
+        BlitzTextureRecord? T0, int F0, BlitzTextureRecord? T1, int F1,
         BlitzTextureRecord? T2, int F2, BlitzTextureRecord? T3, int F3, bool E0, bool E1, bool E2, bool E3);
 
     private static Dictionary<MaterialKey, Material>? _batchMaterials;
 
     private static Material BuildOrShareMaterialMain(BlitzMaterial surfaceMat, BlitzMeshRecord rec, ref bool shared)
     {
-        if (_batchMaterials == null) return BuildGodotMaterialMain(surfaceMat, rec);
+        // An animated tint makes sharing short-lived and forces a material rebuild
+        // on every fade step. Give that sprite its own material to update in place.
+        if (_batchMaterials == null || (rec.Sprite != null && rec.ColorAlphaOnlyDirty))
+            return BuildGodotMaterialMain(surfaceMat, rec);
+        for (int i = 4; i < 8; i++)
+            if (surfaceMat.Layers[i].Texture != null || (rec.HasEntityTexture && rec.EntityMaterial.Layers[i].Texture != null))
+                return BuildGodotMaterialMain(surfaceMat, rec);
         var key = MaterialKeyFor(surfaceMat, rec);
         if (_batchMaterials.TryGetValue(key, out var cached) && GodotObject.IsInstanceValid(cached))
         {
@@ -808,16 +815,13 @@ public static partial class Commands
     private static MaterialKey MaterialKeyFor(BlitzMaterial s, BlitzMeshRecord rec)
     {
         var e = rec.EntityMaterial;
-        var layer = new (BlitzTextureRecord? T, int F, bool Entity)[4];
-        for (int i = 0; i < 4; i++)
+        (BlitzTextureRecord? T, int F, bool Entity) Layer(int i)
         {
             bool fromEntity = rec.HasEntityTexture && e.Layers[i].Texture != null;
             var l = fromEntity ? e.Layers[i] : s.Layers[i];
-            layer[i] = (l.Texture, l.Frame, fromEntity);
+            return (l.Texture, l.Frame, fromEntity);
         }
-        // Layers 4..7 are rare; keep such materials out of the shared cache by keying on the surface.
-        bool extra = false;
-        for (int i = 4; i < 8; i++) extra |= s.Layers[i].Texture != null || (rec.HasEntityTexture && e.Layers[i].Texture != null);
+        var a = Layer(0); var b = Layer(1); var c = Layer(2); var d = Layer(3);
         return new MaterialKey(
             rec.HasEntityColor || rec.HasEntityAlpha
                 ? new Godot.Color(rec.HasEntityColor ? e.Color.R : s.Color.R, rec.HasEntityColor ? e.Color.G : s.Color.G,
@@ -827,12 +831,9 @@ public static partial class Commands
             rec.HasEntityBlend ? e.Blend : s.Blend,
             MathF.Max(s.Shininess, e.Shininess),
             rec.Order,
-            extra ? s : SharedSurfaceKey,
-            layer[0].T, layer[0].F, layer[1].T, layer[1].F, layer[2].T, layer[2].F, layer[3].T, layer[3].F,
-            layer[0].Entity, layer[1].Entity, layer[2].Entity, layer[3].Entity);
+            a.T, a.F, b.T, b.F, c.T, c.F, d.T, d.F,
+            a.Entity, b.Entity, c.Entity, d.Entity);
     }
-
-    private static readonly BlitzMaterial SharedSurfaceKey = new();
 
     internal static void SyncAllDirtyMeshesMain()
     {
@@ -871,6 +872,18 @@ public static partial class Commands
         SyncMeshMain(rec);
     }
 
+    private static void UpdateMaterialTint(Material material, BlitzMaterial surface, BlitzMeshRecord rec)
+    {
+        if (!GodotObject.IsInstanceValid(material)) return;
+        var color = surface.Color;
+        if (rec.HasEntityColor)
+            color = new Godot.Color(rec.EntityMaterial.Color.R, rec.EntityMaterial.Color.G, rec.EntityMaterial.Color.B, color.A);
+        if (rec.HasEntityAlpha)
+            color.A = rec.EntityMaterial.Color.A;
+        if (material is StandardMaterial3D standard) standard.AlbedoColor = color;
+        else if (material is ShaderMaterial shader) shader.SetShaderParameter("albedo_color", color);
+    }
+
     private const int MaxSurfacesPerArrayMesh = 256;
 
     internal static void SyncMeshMain(BlitzMeshRecord rec)
@@ -887,6 +900,15 @@ public static partial class Commands
         {
             Game.ProfAnimationUploads++;
             rec.GeometryDirty = false;
+            return;
+        }
+
+        if (!rec.GeometryDirty && rec.ColorAlphaOnlyDirty && rec.MaterialsExclusive && rec.Sprite != null
+            && rec.Surfaces.Count == 1 && rec.CachedMaterials is { Count: 1 } spriteMaterials)
+        {
+            UpdateMaterialTint(spriteMaterials[0], rec.Surfaces[0].Material, rec);
+            rec.MaterialDirty = false;
+            rec.ColorAlphaOnlyDirty = false;
             return;
         }
 
@@ -919,15 +941,7 @@ public static partial class Commands
         {
             for (int b = 0; b < buckets.Count; b++)
             {
-                var mat = cachedMats[b];
-                if (!GodotObject.IsInstanceValid(mat)) continue;
-                var col = buckets[b].Material.Color;
-                if (rec.HasEntityColor)
-                    col = new Godot.Color(rec.EntityMaterial.Color.R, rec.EntityMaterial.Color.G, rec.EntityMaterial.Color.B, col.A);
-                if (rec.HasEntityAlpha)
-                    col.A = rec.EntityMaterial.Color.A;
-                if (mat is StandardMaterial3D std) std.AlbedoColor = col;
-                else if (mat is ShaderMaterial sm) sm.SetShaderParameter("albedo_color", col);
+                UpdateMaterialTint(cachedMats[b], buckets[b].Material, rec);
             }
             rec.MaterialDirty = false;
             rec.ColorAlphaOnlyDirty = false;
