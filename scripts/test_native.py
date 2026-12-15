@@ -77,7 +77,9 @@ def install(sandbox, godot):
     (project / "project.godot").write_text(
         'config_version=5\n[application]\nconfig/name="Native"\n'
         'config/features=PackedStringArray("4.7", "C#")\n'
-        '[dotnet]\nproject/assembly_name="Native"\n[editor_plugins]\n'
+        '[dotnet]\nproject/assembly_name="Native"\n'
+        '[editor]\nrun/main_run_args="--headless"\n'
+        '[editor_plugins]\n'
         'enabled=PackedStringArray("res://addons/blitzcs/plugin.cfg")\n', encoding="utf-8")
     subprocess.run(["dotnet", "build", "--nologo", "-v", "q"], cwd=project, check=True)
     return project
