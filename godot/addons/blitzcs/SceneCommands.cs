@@ -197,10 +197,14 @@ public static partial class Commands
             node.GetParent()?.RemoveChild(node);
             node.QueueFree();
         }
-        if (_gpuCopySrcCam != null) _gpuCopySrcCam.Current = false;
-        _gpuCopySrcOverlay?.SetCommands(null);
-        _gpuCopySrcOverlayFlip = -1;
-        if (_gpuCopySrcVp != null) _gpuCopySrcVp.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
+        foreach (var pass in GpuCopyPasses)
+        {
+            pass.Camera.Current = false;
+            pass.Overlay.SetCommands(null);
+            pass.HasOverlay = false;
+            pass.SubmittedFlip = -1;
+            pass.Viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled;
+        }
         Nodes.Clear();
         NodeSync.Clear();
         lastDrawn.Clear();

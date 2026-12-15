@@ -51,6 +51,8 @@ internal sealed class BlitzPixelBuffer
     private Camera3D? _gpuTargetCam;
     private SubViewport? _gpuCamSrcVp;
     private SubViewport? _gpuSourceVp;
+    private Commands.GpuCopyPass? _gpuSourcePass;
+    private int _gpuSourcePassFlip;
     private Rect2I _gpuSourceRegion;
     private Vector2I _gpuDestination;
     private TextureRect? _gpuBlitRect;
@@ -237,11 +239,13 @@ internal sealed class BlitzPixelBuffer
         _rgba = null;
     }
 
-    internal void OrderGpuPasses(SubViewport source, SubViewport frame)
+    internal void OrderGpuPasses(SubViewport source, SubViewport frame, Commands.GpuCopyPass? pass = null)
     {
         // RenderingServer orders nested viewports before their consumers. Scene
         // tree sibling order alone can leave the presentation one frame behind.
         _gpuSourceVp = source;
+        _gpuSourcePass = pass;
+        _gpuSourcePassFlip = pass?.SubmittedFlip ?? -1;
         var target = _gpuTargetVp!.GetViewportRid();
         RenderingServer.ViewportSetParentViewport(target, frame.GetViewportRid());
         RenderingServer.ViewportSetParentViewport(source.GetViewportRid(), target);
@@ -258,6 +262,7 @@ internal sealed class BlitzPixelBuffer
         // A nested blit may still hold the previous frame until the next normal
         // draw. A synchronous CPU read can reconstruct it from its source pass.
         var pendingSource = _gpuSourceVp is { } source && GodotObject.IsInstanceValid(source) &&
+            (_gpuSourcePass == null || _gpuSourcePass.SubmittedFlip == _gpuSourcePassFlip) &&
             source.RenderTargetUpdateMode == SubViewport.UpdateMode.Once ? source : null;
         try { RenderingServer.ForceDraw(false); }
         finally { Commands.InInternalForceDraw = false; }
@@ -600,6 +605,7 @@ internal sealed class BlitzPixelBuffer
         }
         _gpuCamSrcVp = null;
         _gpuSourceVp = null;
+        _gpuSourcePass = null;
         _opaqueTexture = null;
         _maskedTexture = null;
         _gpuBlitAtlas = null;

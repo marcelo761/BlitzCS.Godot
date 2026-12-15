@@ -398,10 +398,16 @@ public static partial class Commands
 
     // Offscreen scratch viewport and zero-readback GPU pre-pass root (rendered BEFORE _vp[0..1]).
     private static Node? _prePassRoot;
-    private static SubViewport? _gpuCopySrcVp;
-    private static Camera3D? _gpuCopySrcCam;
-    private static BlitzDrawOverlay? _gpuCopySrcOverlay;
-    private static int _gpuCopySrcOverlayFlip = -1;
+    internal sealed class GpuCopyPass(SubViewport viewport, Camera3D camera, BlitzDrawOverlay overlay)
+    {
+        public SubViewport Viewport { get; } = viewport;
+        public Camera3D Camera { get; } = camera;
+        public BlitzDrawOverlay Overlay { get; } = overlay;
+        public int SubmittedFlip { get; set; } = -1;
+        public bool HasOverlay { get; set; }
+    }
+
+    private static readonly List<GpuCopyPass> GpuCopyPasses = [];
     private static SubViewport? _scratchVp;
     private static Camera3D? _scratchCam;
 
@@ -1248,12 +1254,6 @@ public static partial class Commands
     internal static void Draw_ApplyViewportSettingsMain()
     {
         Draw_ApplyBackViewportSettingsMain();
-        // Keep the pre-pass viewports alive: GPU-backed texture buffers render inside them.
-        if (_gpuCopySrcVp != null && GodotObject.IsInstanceValid(_gpuCopySrcVp))
-        {
-            _gpuCopySrcVp.DebugDraw = _viewportDebugDraw;
-            _gpuCopySrcVp.Msaa3D = _viewportMsaa;
-        }
         if (_scratchVp != null && GodotObject.IsInstanceValid(_scratchVp))
         {
             _scratchVp.DebugDraw = _viewportDebugDraw;
@@ -1322,11 +1322,11 @@ public static partial class Commands
             }
         }
 
-        if (_gpuCopySrcOverlayFlip >= 0 && _gpuCopySrcOverlayFlip < Game.Flips
-            && _gpuCopySrcOverlay != null && GodotObject.IsInstanceValid(_gpuCopySrcOverlay))
+        foreach (var pass in GpuCopyPasses)
         {
-            _gpuCopySrcOverlay.SetCommands(null);
-            _gpuCopySrcOverlayFlip = -1;
+            if (!pass.HasOverlay || pass.SubmittedFlip == Game.Flips) continue;
+            pass.Overlay.SetCommands(null);
+            pass.HasOverlay = false;
         }
 
         Draw_EnsurePresentationMain();
@@ -1412,15 +1412,7 @@ public static partial class Commands
             _vpOverlay[i] = null;
             _vpPresentedOps[i].Clear();
         }
-        if (_gpuCopySrcVp != null && GodotObject.IsInstanceValid(_gpuCopySrcVp))
-        {
-            _gpuCopySrcVp.GetParent()?.RemoveChild(_gpuCopySrcVp);
-            _gpuCopySrcVp.QueueFree();
-        }
-        _gpuCopySrcVp = null;
-        _gpuCopySrcCam = null;
-        _gpuCopySrcOverlay = null;
-        _gpuCopySrcOverlayFlip = -1;
+        GpuCopyPasses.Clear();
         if (_prePassRoot != null && GodotObject.IsInstanceValid(_prePassRoot))
         {
             _prePassRoot.GetParent()?.RemoveChild(_prePassRoot);
@@ -1528,7 +1520,7 @@ public static partial class Commands
 
         if (!hasCamera)
         {
-            if (pendingOverlay == null || pendingOverlay.Any(op => op.Buffer == dstBuf || op.Triangles?.Texture == dstBuf))
+            if (pendingOverlay == null)
                 return false;
             // Match the software copy's black backing for menus without an explicit Cls.
             if (!OpFullyCoversOpaque(pendingOverlay[0], 0, 0, cw, ch))
@@ -1551,6 +1543,8 @@ public static partial class Commands
         // A partial camera copy captures that camera's 3D only (as the CPU scratch path does);
         // other partial copies with pending 2D need the CPU path.
         if (partialViewport && !directCameraCopy) return false;
+        if (!directCameraCopy && pendingOverlay?.Any(op => op.Buffer == dstBuf || op.Triangles?.Texture == dstBuf) == true)
+            return false;
         if (directCameraCopy)
         {
             // Direct 3D camera render into the destination texture's GPU SubViewport (e.g. 512x512 security cam).
@@ -1558,44 +1552,19 @@ public static partial class Commands
         }
         else
         {
-            // Full-screen 3D copy into destination texture (e.g. 1280x720 -> 2048x2048 motion blur):
-            // Render camera into _gpuCopySrcVp (child 0 of _prePassRoot) then GPU-blit into dstBuf's SubViewport.
-            if (_gpuCopySrcVp == null || !GodotObject.IsInstanceValid(_gpuCopySrcVp))
-            {
-                _gpuCopySrcVp = new SubViewport
-                {
-                    Name = "BlitzGpuCopySrcVp",
-                    World3D = Host.GetWorld3D(),
-                    Size = new Vector2I(fullW, fullH),
-                    RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled,
-                    RenderTargetClearMode = SubViewport.ClearMode.Always,
-                    TransparentBg = false,
-                    Disable3D = false,
-                    DebugDraw = _viewportDebugDraw,
-                    Msaa3D = _viewportMsaa
-                };
-                _gpuCopySrcCam = new Camera3D { Name = "BlitzGpuCopySrcCam", Current = false };
-                _gpuCopySrcVp.AddChild(_gpuCopySrcCam);
-                var srcLayer = new CanvasLayer { Name = "BlitzGpuCopySrcCanvas", Layer = 100 };
-                _gpuCopySrcOverlay = new BlitzDrawOverlay { Name = "BlitzGpuCopySrcOverlay" };
-                srcLayer.AddChild(_gpuCopySrcOverlay);
-                _gpuCopySrcVp.AddChild(srcLayer);
-                _prePassRoot.AddChild(_gpuCopySrcVp);
-                _prePassRoot.MoveChild(_gpuCopySrcVp, 0);
-            }
-            else if (_gpuCopySrcVp.Size != new Vector2I(fullW, fullH))
-            {
-                _gpuCopySrcVp.Size = new Vector2I(fullW, fullH);
-            }
-
-            _gpuCopySrcVp.Disable3D = !hasCamera;
-            if (hasCamera) Draw_SyncCameraToSubViewportMain(_gpuCopySrcCam!, _lastRendered3DCameraId);
-            else _gpuCopySrcCam!.Current = false;
-            _gpuCopySrcOverlay?.SetCommands(pendingOverlay);
-            _gpuCopySrcOverlayFlip = pendingOverlay != null ? Game.Flips : -1;
-            _gpuCopySrcVp.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
-            dstBuf.UpdateGpuBlitTargetMain(_prePassRoot, _gpuCopySrcVp.GetTexture(), sx, sy, cw, ch, dx, dy);
-            dstBuf.OrderGpuPasses(_gpuCopySrcVp, _vp[_backIdx]!);
+            // Each pending capture needs its own source until the renderer
+            // consumes it. Reprogramming a pending source gives an earlier
+            // destination the next camera or the next frame's overlay.
+            var pass = Draw_RentGpuCopyPassMain(_prePassRoot, new Vector2I(fullW, fullH));
+            pass.Viewport.Disable3D = !hasCamera;
+            if (hasCamera) Draw_SyncCameraToSubViewportMain(pass.Camera, _lastRendered3DCameraId);
+            else pass.Camera.Current = false;
+            pass.Overlay.SetCommands(pendingOverlay);
+            pass.HasOverlay = pendingOverlay != null;
+            pass.SubmittedFlip = Game.Flips;
+            pass.Viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
+            dstBuf.UpdateGpuBlitTargetMain(_prePassRoot, pass.Viewport.GetTexture(), sx, sy, cw, ch, dx, dy);
+            dstBuf.OrderGpuPasses(pass.Viewport, _vp[_backIdx]!, pass);
         }
 
         if (wholeScreen) dstBuf.ScreenCopy = region;
@@ -1604,6 +1573,41 @@ public static partial class Commands
 
         Game.ProfCopyRectMs += System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
         return true;
+    }
+
+    private static GpuCopyPass Draw_RentGpuCopyPassMain(Node prePassRoot, Vector2I size)
+    {
+        foreach (var pass in GpuCopyPasses)
+        {
+            if (pass.SubmittedFlip == Game.Flips) continue;
+            if (pass.Viewport.Size != size) pass.Viewport.Size = size;
+            if (pass.Viewport.DebugDraw != _viewportDebugDraw) pass.Viewport.DebugDraw = _viewportDebugDraw;
+            if (pass.Viewport.Msaa3D != _viewportMsaa) pass.Viewport.Msaa3D = _viewportMsaa;
+            return pass;
+        }
+
+        var viewport = new SubViewport
+        {
+            Name = $"BlitzGpuCopySource_{GpuCopyPasses.Count}",
+            World3D = Host.GetWorld3D(),
+            Size = size,
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Disabled,
+            RenderTargetClearMode = SubViewport.ClearMode.Always,
+            DebugDraw = _viewportDebugDraw,
+            Msaa3D = _viewportMsaa
+        };
+        var camera = new Camera3D { Current = false };
+        var canvas = new CanvasLayer { Layer = 100 };
+        var overlay = new BlitzDrawOverlay();
+        canvas.AddChild(overlay);
+        viewport.AddChild(camera);
+        viewport.AddChild(canvas);
+        prePassRoot.AddChild(viewport);
+        prePassRoot.MoveChild(viewport, 0);
+
+        var created = new GpuCopyPass(viewport, camera, overlay);
+        GpuCopyPasses.Add(created);
+        return created;
     }
 
     private static byte[]? Draw_CaptureBackBufferMain(out int w, out int h)

@@ -84,6 +84,19 @@ CopyRect 0, 0, 320, 240, 0, 0, BackBuffer(), TextureBuffer(tex)
 ; Read before Flip, while the source viewport and its blit are pending.
 Expect ReadPixel(160, 120, TextureBuffer(tex)) And $FFFFFF, $0000FF, "B3D lightmap did not use UV2"
 
+; The two copies share a source viewport but must capture different backbuffers.
+firstCopy = CreateTexture(320, 240)
+secondCopy = CreateTexture(320, 240)
+ClsColor 220, 20, 20
+Cls
+CopyRect 0, 0, 320, 240, 0, 0, BackBuffer(), TextureBuffer(firstCopy)
+ClsColor 20, 20, 220
+Cls
+CopyRect 0, 0, 320, 240, 0, 0, BackBuffer(), TextureBuffer(secondCopy)
+Flip
+Expect ReadPixel(160, 120, TextureBuffer(firstCopy)) And $FFFFFF, $DC1414, "Earlier copy picked up a later frame"
+Expect ReadPixel(160, 120, TextureBuffer(secondCopy)) And $FFFFFF, $1414DC, "Later copy lost its source"
+
 Print "Godot GPU copy checks passed"
 End
 
