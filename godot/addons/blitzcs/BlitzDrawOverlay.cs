@@ -567,7 +567,7 @@ public static partial class Commands
                 if (gpuDst != null && Call(() => Draw_TryCopyBackBufferToGpuTargetMain(gpuDst, sourceX, sourceY, copyWidth, copyHeight, destX, destY)))
                     return;
 
-                var captured = Call(() => Draw_CaptureBackBufferRegionMain(sourceX, sourceY, copyWidth, copyHeight, out int w, out int h) is { } data ? (data, w, h) : default);
+                var captured = Call(() => Draw_CaptureBackBufferRegionMain(sourceX, sourceY, copyWidth, copyHeight, out int w, out int h, reusable: true) is { } data ? (data, w, h) : default);
                 if (captured.data == null) return;
                 srcRgba = captured.data;
                 srcW = captured.w;
@@ -577,7 +577,7 @@ public static partial class Commands
             }
             else
             {
-                var captured = Call(() => Draw_CaptureBackBufferRegionMain(sourceX, sourceY, copyWidth, copyHeight, out int w, out int h) is { } data ? (data, w, h) : default);
+                var captured = Call(() => Draw_CaptureBackBufferRegionMain(sourceX, sourceY, copyWidth, copyHeight, out int w, out int h, reusable: true) is { } data ? (data, w, h) : default);
                 if (captured.data == null) return;
                 srcRgba = captured.data;
                 srcW = captured.w;
@@ -1374,6 +1374,7 @@ public static partial class Commands
 
     internal static void ResetDraw()
     {
+        _copyScratch = null;
         imageFilter = null;
         var toDispose = new List<BlitzImageRecord>();
         var snapshots = new List<BlitzPixelBuffer>();
@@ -1593,7 +1594,7 @@ public static partial class Commands
         return Draw_CaptureBackBufferRegionMain(0, 0, w, h, out w, out h);
     }
 
-    private static byte[]? Draw_CaptureBackBufferRegionMain(int reqX, int reqY, int reqW, int reqH, out int outW, out int outH)
+    private static byte[]? Draw_CaptureBackBufferRegionMain(int reqX, int reqY, int reqW, int reqH, out int outW, out int outH, bool reusable = false)
     {
         long tCr0 = System.Diagnostics.Stopwatch.GetTimestamp();
         Game.ProfCopyRectCount++;
@@ -1609,7 +1610,7 @@ public static partial class Commands
         // Pure 2D / ortho pass (e.g., ResizeImage2 / ScaleRender): fast clipped software rasterization,
         // never touching any displayed viewport or stalling Vulkan.
         if (!rendered3D)
-            return Draw_SoftwareRasterizeOpsRegion(pendingCopy, reqX, reqY, outW, outH);
+            return Draw_SoftwareRasterizeOpsRegion(pendingCopy, reqX, reqY, outW, outH, reusable);
 
         // 3D scene capture (e.g., UpdateBlur or UpdateSecurityCams): render strictly into the
         // OFFSCREEN backbuffer SubViewport (_vp[_backIdx] or _scratchVp), NEVER mutating the
@@ -1702,7 +1703,7 @@ public static partial class Commands
             }
         }
 
-        var res = Draw_SoftwareRasterizeOpsRegion(pendingCopy, reqX, reqY, outW, outH);
+        var res = Draw_SoftwareRasterizeOpsRegion(pendingCopy, reqX, reqY, outW, outH, reusable);
         Game.ProfCopyRectMs += System.Diagnostics.Stopwatch.GetElapsedTime(tCr0).TotalMilliseconds;
         return res;
     }
@@ -1732,9 +1733,14 @@ public static partial class Commands
         return false;
     }
 
-    private static byte[] Draw_SoftwareRasterizeOpsRegion(List<BlitzDrawOp> ops, int ox, int oy, int w, int h)
+    private static BlitzPixelBuffer? _copyScratch;
+
+    private static byte[] Draw_SoftwareRasterizeOpsRegion(List<BlitzDrawOp> ops, int ox, int oy, int w, int h, bool reusable)
     {
-        var surface = new BlitzPixelBuffer(0, w, h);
+        // CopyRect consumes its bytes synchronously. LockBuffer and snapshots own theirs.
+        var surface = reusable && _copyScratch is { } cached && cached.Width == w && cached.Height == h
+            ? cached : new BlitzPixelBuffer(0, w, h);
+        if (reusable) _copyScratch = surface;
         surface.Clear(0, 0, 0, 255);
 
         int startIndex = 0;
