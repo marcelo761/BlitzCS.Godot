@@ -710,36 +710,64 @@ public static partial class Commands
         return sprite;
     }
 
-    public static void ScaleSprite(int sprite, float xScale, float yScale) => Game.DeferMeshUpdate(() =>
-    {
-        if (Meshes.TryGetValue(sprite, out var m) && m.Sprite != null) { m.Sprite.XScale = xScale; m.Sprite.YScale = yScale; }
-    });
-    public static void RotateSprite(int sprite, float angle) => Game.DeferMeshUpdate(() =>
-    {
-        if (Meshes.TryGetValue(sprite, out var m) && m.Sprite != null) m.Sprite.Rotation = angle;
-    });
-    public static void HandleSprite(int sprite, float x, float y) => Game.DeferMeshUpdate(() =>
-    {
-        if (Meshes.TryGetValue(sprite, out var m) && m.Sprite != null) { m.Sprite.XHandle = x; m.Sprite.YHandle = y; }
-    });
-    public static void SpriteViewMode(int sprite, int mode) => Game.DeferMeshUpdate(() =>
-    {
-        if (Meshes.TryGetValue(sprite, out var m) && m.Sprite != null) m.Sprite.ViewMode = mode;
-    });
+    internal enum MeshProperty { Scale, Rotation, Handle, ViewMode, Color, Alpha }
 
-    public static void EntityColor(int entity, float red, float green, float blue) => Game.DeferMeshUpdate(() =>
+    // Preserve command order without allocating a closure for every property write.
+    internal readonly record struct MeshUpdate(MeshProperty Property, int Entity, float X = 0, float Y = 0, float Z = 0, int Mode = 0)
     {
-        if (!Meshes.TryGetValue(entity, out var m)) return;
+        internal void Apply()
+        {
+            if (!Meshes.TryGetValue(Entity, out var mesh)) return;
+            switch (Property)
+            {
+                case MeshProperty.Scale when mesh.Sprite is { } scaled:
+                    scaled.XScale = X;
+                    scaled.YScale = Y;
+                    break;
+                case MeshProperty.Rotation when mesh.Sprite is { } rotated:
+                    rotated.Rotation = X;
+                    break;
+                case MeshProperty.Handle when mesh.Sprite is { } moved:
+                    moved.XHandle = X;
+                    moved.YHandle = Y;
+                    break;
+                case MeshProperty.ViewMode when mesh.Sprite is { } sprite:
+                    sprite.ViewMode = Mode;
+                    break;
+                case MeshProperty.Color:
+                    SetEntityColorMain(mesh, X, Y, Z);
+                    break;
+                case MeshProperty.Alpha:
+                    SetEntityAlphaMain(mesh, X);
+                    break;
+            }
+        }
+    }
+
+    public static void ScaleSprite(int sprite, float xScale, float yScale) =>
+        Game.DeferMeshUpdate(new(MeshProperty.Scale, sprite, xScale, yScale));
+    public static void RotateSprite(int sprite, float angle) =>
+        Game.DeferMeshUpdate(new(MeshProperty.Rotation, sprite, angle));
+    public static void HandleSprite(int sprite, float x, float y) =>
+        Game.DeferMeshUpdate(new(MeshProperty.Handle, sprite, x, y));
+    public static void SpriteViewMode(int sprite, int mode) =>
+        Game.DeferMeshUpdate(new(MeshProperty.ViewMode, sprite, Mode: mode));
+    public static void EntityColor(int entity, float red, float green, float blue) =>
+        Game.DeferMeshUpdate(new(MeshProperty.Color, entity, red, green, blue));
+    public static void EntityAlpha(int entity, float alpha) =>
+        Game.DeferMeshUpdate(new(MeshProperty.Alpha, entity, alpha));
+
+    private static void SetEntityColorMain(BlitzMeshRecord m, float red, float green, float blue)
+    {
         var col = new Godot.Color(Rgb(red, green, blue), m.EntityMaterial.Color.A);
         if (m.HasEntityColor && m.EntityMaterial.Color == col) return;
         m.EntityMaterial.Color = col;
         m.HasEntityColor = true;
         MarkMeshMaterialDirty(m, colorAlphaOnly: true);
-    });
+    }
 
-    public static void EntityAlpha(int entity, float alpha) => Game.DeferMeshUpdate(() =>
+    private static void SetEntityAlphaMain(BlitzMeshRecord m, float alpha)
     {
-        if (!Meshes.TryGetValue(entity, out var m)) return;
         float clamped = Math.Clamp(alpha, 0f, 1f);
         if (m.HasEntityAlpha && MathF.Abs(m.EntityMaterial.Color.A - clamped) < 1e-5f) return;
         bool hadAlpha = m.HasEntityAlpha;
@@ -748,7 +776,7 @@ public static partial class Commands
         m.EntityMaterial.Color = new Godot.Color(m.EntityMaterial.Color.R, m.EntityMaterial.Color.G, m.EntityMaterial.Color.B, clamped);
         m.HasEntityAlpha = true;
         MarkMeshMaterialDirty(m, colorAlphaOnly: hadAlpha && wasTransparent == isTransparent);
-    });
+    }
 
     public static void EntityFX(int entity, int effects) => Run(() =>
     {

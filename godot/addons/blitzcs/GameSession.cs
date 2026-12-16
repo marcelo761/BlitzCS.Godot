@@ -69,11 +69,11 @@ internal sealed class GameSession(BlitzGame host, string source, string director
 
     private const int MaxDeferredUpdates = 256;
     private static readonly Action FlushDeferredUpdates = static () => { };
-    private readonly List<Action> deferredUpdates = new(MaxDeferredUpdates);
+    private readonly List<Commands.MeshUpdate> deferredUpdates = new(MaxDeferredUpdates);
 
     // These setters only change mesh state. Apply them in order before a
     // synchronous command can observe that state or submit it to Godot.
-    internal void DeferMeshUpdate(Action update)
+    internal void DeferMeshUpdate(Commands.MeshUpdate update)
     {
         stop.Token.ThrowIfCancellationRequested();
         deferredUpdates.Add(update);
@@ -202,7 +202,7 @@ internal sealed class GameSession(BlitzGame host, string source, string director
                 {
                     try
                     {
-                        foreach (var update in deferredUpdates) update();
+                        foreach (var update in deferredUpdates) update.Apply();
                     }
                     finally { deferredUpdates.Clear(); }
                 }
