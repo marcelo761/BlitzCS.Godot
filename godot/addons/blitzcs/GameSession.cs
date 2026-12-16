@@ -18,6 +18,8 @@ internal sealed class GameSession(BlitzGame host, string source, string director
     internal string WorkingDirectory = Path.GetDirectoryName(source)!;
     private readonly CancellationTokenSource stop = new();
     private readonly AutoResetEvent reply = new(false);
+    private const int Pending = 0, Parked = 1, Completed = 2;
+    private int replyState;
     private readonly AutoResetEvent requestReady = new(false);
     private int pumpWaiting;
     private Thread? worker;
@@ -88,13 +90,30 @@ internal sealed class GameSession(BlitzGame host, string source, string director
         nextFrame = yield;
         failure = null;
         long waitTs = Stopwatch.GetTimestamp();
+        bool spin = OperatingSystem.IsWindows() && !yield;
+        replyState = spin ? Pending : Parked;
         Volatile.Write(ref request, action);
         if (Volatile.Read(ref pumpWaiting) != 0)
             requestReady.Set();
-        reply.WaitOne();
+        if (!spin || ParkForReply()) reply.WaitOne();
         ProfWorkerWaitMs += Stopwatch.GetElapsedTime(waitTs).TotalMilliseconds;
         stop.Token.ThrowIfCancellationRequested();
         failure?.Throw();
+    }
+
+    // Only one request can be outstanding. Most setters finish before a
+    // Windows kernel wait can wake the worker. Spin only until the first
+    // yield, then atomically ask the consumer to signal the event. If it
+    // finished first, its release publishes both the result and any error.
+    private bool ParkForReply()
+    {
+        SpinWait spinner = default;
+        while (!spinner.NextSpinWillYield)
+        {
+            if (Volatile.Read(ref replyState) == Completed) return false;
+            spinner.SpinOnce();
+        }
+        return Interlocked.CompareExchange(ref replyState, Parked, Pending) == Pending;
     }
 
     internal void Pump()
@@ -217,7 +236,7 @@ internal sealed class GameSession(BlitzGame host, string source, string director
                 }
             }
             if (nextFrame && failure == null) { resume = true; ProfPumpMainMs += Stopwatch.GetElapsedTime(start).TotalMilliseconds; return; }
-            reply.Set();
+            if (Interlocked.Exchange(ref replyState, Completed) == Parked) reply.Set();
         }
         while (Stopwatch.GetElapsedTime(start).TotalMilliseconds < pumpBudgetMs);
         ProfYieldBudget++;
