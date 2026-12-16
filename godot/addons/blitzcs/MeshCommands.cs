@@ -131,6 +131,7 @@ internal sealed class BlitzMeshRecord
     public float FadeNear;
     public float FadeFar;
     public (NumVec3 Min, NumVec3 Max)? CullBox;
+    public (NumVec3 Min, NumVec3 Max, bool HasBounds)? GeometryBounds;
     public BlitzSpriteState? Sprite;
     public int PlaneSegments;
     public AnimatedGeometry? AnimationStream;
@@ -162,6 +163,7 @@ public static partial class Commands
 
     private static void MarkMeshGeometryDirty(BlitzMeshRecord rec, bool collisionDirty = true)
     {
+        rec.GeometryBounds = null;
         if (collisionDirty) rec.AnimationStream = null;
         if (!rec.GeometryDirty)
         {
@@ -562,18 +564,21 @@ public static partial class Commands
     private static (NumVec3 Min, NumVec3 Max, bool HasBounds) ComputeMeshBounds(BlitzMeshRecord rec)
     {
         if (rec.CullBox is { } box) return (box.Min, box.Max, true);
+        if (rec.GeometryBounds is { } cached) return cached;
         NumVec3 min = new(float.PositiveInfinity), max = new(float.NegativeInfinity);
         bool any = false;
         foreach (var s in rec.Surfaces)
         {
-            foreach (var v in s.Vertices)
+            foreach (ref readonly var v in s.VertexSpan)
             {
                 min = NumVec3.Min(min, v.Pos);
                 max = NumVec3.Max(max, v.Pos);
                 any = true;
             }
         }
-        return any ? (min, max, true) : (NumVec3.Zero, NumVec3.Zero, false);
+        var result = any ? (min, max, true) : (NumVec3.Zero, NumVec3.Zero, false);
+        rec.GeometryBounds = result;
+        return result;
     }
 
     public static int CreateCube(int parent = 0) => Call(() =>

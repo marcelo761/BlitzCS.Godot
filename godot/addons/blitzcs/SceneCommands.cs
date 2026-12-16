@@ -518,8 +518,11 @@ public static partial class Commands
     public static float ProjectedY() => _projectedPoint.Y;
     public static float ProjectedZ() => _projectedPoint.Z;
 
-    public static int EntityInView(int entity, int camera) => Call(() =>
+    // This query uses only the managed camera, scene and vertex records.
+    // Pending sprite and material setters cannot change its clip volume.
+    public static int EntityInView(int entity, int camera)
     {
+        Game.Token.ThrowIfCancellationRequested();
         if (!Cameras.TryGetValue(camera, out var st)) return 0;
         var vp = st.Viewport ?? (0, 0, Math.Max(1, width), Math.Max(1, height));
         var camWorld = ToNumMatrix(Scene.GetWorldTransform(camera));
@@ -539,7 +542,7 @@ public static partial class Commands
             return BoxIntersectsClipVolume(min, max, m) ? 1 : 0;
         }
         return BoxIntersectsClipVolume(NumVec3.Zero, NumVec3.Zero, m) ? 1 : 0;
-    });
+    }
 
     private static bool BoxIntersectsClipVolume(NumVec3 min, NumVec3 max, NumMat m)
     {
