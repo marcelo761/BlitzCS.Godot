@@ -281,7 +281,13 @@ public static partial class Commands
         bool masked = (flags & 4) != 0;
         bool mipmaps = (flags & 8) != 0;
         raw.Convert(Godot.Image.Format.Rgba8);
-        var buf = RegisterBuffer(w, h, raw.GetData(), hasSourceAlpha: hasAlpha, colorKeyEnabled: masked, generateMipmaps: mipmaps);
+        BlitzPixelBuffer buf;
+        if (!masked && DisplayServer.GetName() != "headless")
+        {
+            lock (_drawLock) buf = new BlitzPixelBuffer(_nextBufferHandle++, raw, hasAlpha, mipmaps);
+        }
+        else
+            buf = RegisterBuffer(w, h, raw.GetData(), hasSourceAlpha: hasAlpha, colorKeyEnabled: masked, generateMipmaps: mipmaps);
         var rec = new BlitzTextureRecord(file, flags, [buf]);
         lock (_texLock)
         {
@@ -341,9 +347,24 @@ public static partial class Commands
     public static string TextureName(int texture) { lock (_texLock) return Textures.TryGetValue(texture, out var t) ? t.Name : ""; }
     public static int TextureBuffer(int texture, int frame = 0)
     {
+        BlitzPixelBuffer buffer;
         lock (_texLock)
-            return Textures.TryGetValue(texture, out var t) ? t.GetFrame(frame).Handle : throw new ArgumentException($"Texture {texture} does not exist.");
+        {
+            if (!Textures.TryGetValue(texture, out var t))
+                throw new ArgumentException($"Texture {texture} does not exist.");
+            buffer = t.GetFrame(frame);
+        }
+        return buffer.FileSource ? ExposeTextureBuffer(buffer) : buffer.Handle;
     }
+
+    // Keep the common path free of dispatches and closure allocations. The
+    // first request must materialize the pixels on the rendering thread.
+    private static int ExposeTextureBuffer(BlitzPixelBuffer buffer) => Call(() =>
+    {
+        buffer.ExposePixelsMain();
+        lock (_drawLock) _buffers[buffer.Handle] = buffer;
+        return buffer.Handle;
+    });
 
     public static void TextureBlend(int texture, int blend) => Run(() =>
     {
@@ -473,7 +494,8 @@ public static partial class Commands
             if (tex.PublicHandles++ == 0)
             {
                 lock (_drawLock)
-                    foreach (var frame in tex.Frames) _buffers[frame.Handle] = frame;
+                    foreach (var frame in tex.Frames)
+                        if (!frame.FileSource) _buffers[frame.Handle] = frame;
             }
             Textures.Add(++nextTexture, tex);
             return nextTexture;

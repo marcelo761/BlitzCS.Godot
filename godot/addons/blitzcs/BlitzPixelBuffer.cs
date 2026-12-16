@@ -11,25 +11,35 @@ internal sealed class BlitzPixelBuffer
     public int Width { get; private set; }
     public int Height { get; private set; }
     private byte[]? _rgba;
-    // Only immutable, non-public model frames can be GPU-only. A BASIC buffer
-    // always has its own CPU storage before it leaves the main thread.
+    // Until TextureBuffer is requested, file textures can upload directly from
+    // the decoded image. Mutable BASIC buffers always have worker-owned pixels.
+    private Godot.Image? _pendingUpload;
+    internal bool FileSource { get; private set; }
     internal bool ModelSource { get; set; }
     internal int ResidentBytes => _rgba?.Length ?? 0;
     public byte[] Rgba
     {
-        get => _rgba ??= ModelSource ? ReadModelPixelsMain() : new byte[checked(Width * Height * 4)];
+        get => _rgba ??= (ModelSource || FileSource) ? ReadTexturePixelsMain() : new byte[checked(Width * Height * 4)];
         private set => _rgba = value;
     }
 
-    private byte[] ReadModelPixelsMain()
+    private byte[] ReadTexturePixelsMain()
     {
-        using var image = _opaqueTexture!.GetImage();
-        if (image == null || image.IsEmpty()) throw new InvalidOperationException("Missing model texture pixels.");
+        using var image = _pendingUpload ?? _opaqueTexture!.GetImage();
+        _pendingUpload = null;
+        if (image == null || image.IsEmpty()) throw new InvalidOperationException("Missing texture pixels.");
         if (image.HasMipmaps()) image.ClearMipmaps();
         return image.GetData();
     }
 
-    internal byte[] CopyModelPixelsMain() => _rgba == null ? ReadModelPixelsMain() : (byte[])_rgba.Clone();
+    internal byte[] CopyModelPixelsMain() => _rgba == null ? ReadTexturePixelsMain() : (byte[])_rgba.Clone();
+
+    internal void ExposePixelsMain()
+    {
+        _ = Rgba;
+        FileSource = false;
+    }
+
     public bool HasSourceAlpha { get; set; }
     public bool ColorKeyEnabled { get; set; }
     public byte MaskR { get; set; }
@@ -82,6 +92,18 @@ internal sealed class BlitzPixelBuffer
         ColorKeyEnabled = colorKeyEnabled;
         GenerateMipmaps = generateMipmaps;
         MarkDirty();
+    }
+
+    internal BlitzPixelBuffer(int handle, Godot.Image image, bool hasAlpha, bool mipmaps)
+    {
+        Handle = handle;
+        Width = image.GetWidth();
+        Height = image.GetHeight();
+        HasSourceAlpha = hasAlpha;
+        GenerateMipmaps = mipmaps;
+        FileSource = true;
+        _pendingUpload = new Godot.Image();
+        _pendingUpload.CopyFrom(image);
     }
 
     private static byte[] NormalizeRgbaSize(int w, int h, byte[]? data)
@@ -529,12 +551,8 @@ internal sealed class BlitzPixelBuffer
         if (!_opaqueDirty && _opaqueTexture != null && GodotObject.IsInstanceValid(_opaqueTexture))
             return _opaqueTexture;
 
-        byte[] data = Rgba;
-        if (!HasSourceAlpha && !ColorKeyEnabled)
-        {
-            // Keep alpha as stored in Rgba (important for TextureBuffer alpha writes like AAText!).
-        }
-        using var img = Godot.Image.CreateFromData(Width, Height, false, Godot.Image.Format.Rgba8, data);
+        using var img = _pendingUpload ?? Godot.Image.CreateFromData(Width, Height, false, Godot.Image.Format.Rgba8, Rgba);
+        _pendingUpload = null;
         if (GenerateMipmaps) img.GenerateMipmaps();
 
         if (_opaqueTexture != null && GodotObject.IsInstanceValid(_opaqueTexture) && _opaqueW == Width && _opaqueH == Height && !GenerateMipmaps)
@@ -598,6 +616,9 @@ internal sealed class BlitzPixelBuffer
 
     public void DisposeTextures()
     {
+        // ClearWorld can leave a brush holding the only copy of this image.
+        // Let the last material release its reference-counted source.
+        if (FileSource) return;
         if (_opaqueTexture != null && GodotObject.IsInstanceValid(_opaqueTexture))
             _opaqueTexture.Dispose();
         if (_maskedTexture != null && !ReferenceEquals(_maskedTexture, _opaqueTexture) && GodotObject.IsInstanceValid(_maskedTexture))
