@@ -842,6 +842,11 @@ public static partial class Commands
 
         float clipMinX = vp.X, clipMinY = vp.Y, clipMaxX = vp.X + vp.W, clipMaxY = vp.Y + vp.H;
 
+        // A triangle clipped to a rectangle has at most seven vertices.
+        // Even arbitrary inside/outside masks emit at most 1.5x per edge
+        // (3 -> 4 -> 6 -> 9 -> 13). Allocate both work areas once per pass.
+        Span<OverlayVertex> poly = stackalloc OverlayVertex[16];
+        Span<OverlayVertex> scratch = stackalloc OverlayVertex[16];
         foreach (var (meshRec, worldMat) in candidates)
         {
             var mv = worldMat * view;
@@ -908,15 +913,11 @@ public static partial class Commands
 
                     Vector2 Uv(BlitzVertex v) => texRec != null && texRec.CoordSet != 0 ? v.Uv1 : v.Uv0;
 
-                    var poly = new List<(Vector2 Pos, Godot.Color Col, Vector2 Uv)>(6)
-                    {
-                        (Project(pa), Col(va), Uv(va)),
-                        (Project(pb), Col(vb), Uv(vb)),
-                        (Project(pc), Col(vc), Uv(vc))
-                    };
-
-                    ClipPolygon(poly, clipMinX, clipMinY, clipMaxX, clipMaxY);
-                    for (int k = 1; k + 1 < poly.Count; k++)
+                    poly[0] = new(Project(pa), Col(va), Uv(va));
+                    poly[1] = new(Project(pb), Col(vb), Uv(vb));
+                    poly[2] = new(Project(pc), Col(vc), Uv(vc));
+                    int count = ClipTriangle(poly, scratch, clipMinX, clipMinY, clipMaxX, clipMaxY);
+                    for (int k = 1; k + 1 < count; k++)
                     {
                         pts.Add(poly[0].Pos); cols.Add(poly[0].Col); uvs.Add(poly[0].Uv);
                         pts.Add(poly[k].Pos); cols.Add(poly[k].Col); uvs.Add(poly[k].Uv);
@@ -958,38 +959,43 @@ public static partial class Commands
             uvs[i] = (points[i] + origin) / size;
     }
 
-    private static void ClipPolygon(List<(Vector2 Pos, Godot.Color Col, Vector2 Uv)> poly, float minX, float minY, float maxX, float maxY)
+    private readonly record struct OverlayVertex(Vector2 Pos, Godot.Color Col, Vector2 Uv);
+
+    private static int ClipTriangle(Span<OverlayVertex> poly, Span<OverlayVertex> scratch,
+        float minX, float minY, float maxX, float maxY)
     {
-        ClipEdge(poly, v => v.Pos.X >= minX, (a, b) => (minX - a.Pos.X) / (b.Pos.X - a.Pos.X));
-        ClipEdge(poly, v => v.Pos.X <= maxX, (a, b) => (maxX - a.Pos.X) / (b.Pos.X - a.Pos.X));
-        ClipEdge(poly, v => v.Pos.Y >= minY, (a, b) => (minY - a.Pos.Y) / (b.Pos.Y - a.Pos.Y));
-        ClipEdge(poly, v => v.Pos.Y <= maxY, (a, b) => (maxY - a.Pos.Y) / (b.Pos.Y - a.Pos.Y));
+        bool Inside(Vector2 p) => p.X >= minX && p.X <= maxX && p.Y >= minY && p.Y <= maxY;
+        if (Inside(poly[0].Pos) && Inside(poly[1].Pos) && Inside(poly[2].Pos)) return 3;
+
+        int n = ClipEdge(poly[..3], scratch, minX, horizontal: true, minimum: true);
+        n = ClipEdge(scratch[..n], poly, maxX, horizontal: true, minimum: false);
+        n = ClipEdge(poly[..n], scratch, minY, horizontal: false, minimum: true);
+        return ClipEdge(scratch[..n], poly, maxY, horizontal: false, minimum: false);
     }
 
-    private static void ClipEdge(
-        List<(Vector2 Pos, Godot.Color Col, Vector2 Uv)> poly,
-        Func<(Vector2 Pos, Godot.Color Col, Vector2 Uv), bool> inside,
-        Func<(Vector2 Pos, Godot.Color Col, Vector2 Uv), (Vector2 Pos, Godot.Color Col, Vector2 Uv), float> intersectT)
+    private static int ClipEdge(ReadOnlySpan<OverlayVertex> input, Span<OverlayVertex> output,
+        float limit, bool horizontal, bool minimum)
     {
-        if (poly.Count == 0) return;
-        var output = new List<(Vector2 Pos, Godot.Color Col, Vector2 Uv)>(poly.Count + 2);
-        var prev = poly[^1];
-        bool prevIn = inside(prev);
-        for (int i = 0; i < poly.Count; i++)
+        if (input.IsEmpty) return 0;
+        var prev = input[^1];
+        float a = horizontal ? prev.Pos.X : prev.Pos.Y;
+        bool prevIn = minimum ? a >= limit : a <= limit;
+        int count = 0;
+        foreach (var cur in input)
         {
-            var cur = poly[i];
-            bool curIn = inside(cur);
+            float b = horizontal ? cur.Pos.X : cur.Pos.Y;
+            bool curIn = minimum ? b >= limit : b <= limit;
             if (curIn != prevIn)
             {
-                float t = Math.Clamp(intersectT(prev, cur), 0f, 1f);
-                output.Add((prev.Pos.Lerp(cur.Pos, t), prev.Col.Lerp(cur.Col, t), prev.Uv.Lerp(cur.Uv, t)));
+                float t = Math.Clamp((limit - a) / (b - a), 0f, 1f);
+                output[count++] = new(prev.Pos.Lerp(cur.Pos, t), prev.Col.Lerp(cur.Col, t), prev.Uv.Lerp(cur.Uv, t));
             }
-            if (curIn) output.Add(cur);
+            if (curIn) output[count++] = cur;
             prev = cur;
+            a = b;
             prevIn = curIn;
         }
-        poly.Clear();
-        poly.AddRange(output);
+        return count;
     }
 
     public static int TrisRendered() => triangles;
