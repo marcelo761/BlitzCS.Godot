@@ -39,6 +39,8 @@ internal sealed class BlitzTextureRecord
     public Texture2D GetGodotTextureMain(int frame)
     {
         var buf = GetFrame(frame);
+        // Only persistent mesh materials need rebinding when feedback targets swap.
+        if (buf.GpuBackingActive) buf.GpuTextureUsedByMaterial = true;
         return Masked ? buf.GetMaskedTextureMain() : buf.GetOpaqueTextureMain();
     }
 }

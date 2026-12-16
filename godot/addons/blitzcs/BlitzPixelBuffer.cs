@@ -58,6 +58,17 @@ internal sealed class BlitzPixelBuffer
     private TextureRect? _gpuBlitRect;
     private ColorRect? _gpuBlitBackground;
     private AtlasTexture? _gpuBlitAtlas;
+    private (SubViewport? Viewport, TextureRect? Rect, ColorRect? Background, AtlasTexture? Atlas) _alternateBlitTarget;
+    internal bool GpuTextureUsedByMaterial { get; set; }
+    internal int GpuSubmissionFlip { get; set; } = -1;
+
+    internal void SwapGpuBlitTarget()
+    {
+        var previous = (_gpuTargetVp, _gpuBlitRect, _gpuBlitBackground, _gpuBlitAtlas);
+        (_gpuTargetVp, _gpuBlitRect, _gpuBlitBackground, _gpuBlitAtlas) = _alternateBlitTarget;
+        _alternateBlitTarget = previous;
+    }
+
     internal bool GpuBackingActive { get; private set; }
     internal bool CpuPixelsStale { get; private set; }
 
@@ -598,6 +609,14 @@ internal sealed class BlitzPixelBuffer
             _gpuTargetVp.GetParent()?.RemoveChild(_gpuTargetVp);
             _gpuTargetVp.QueueFree();
         }
+        if (_alternateBlitTarget.Atlas != null && GodotObject.IsInstanceValid(_alternateBlitTarget.Atlas))
+            _alternateBlitTarget.Atlas.Dispose();
+        if (_alternateBlitTarget.Viewport is { } alternate && GodotObject.IsInstanceValid(alternate))
+        {
+            alternate.GetParent()?.RemoveChild(alternate);
+            alternate.QueueFree();
+        }
+        _alternateBlitTarget = default;
         if (_gpuCamSrcVp != null && GodotObject.IsInstanceValid(_gpuCamSrcVp))
         {
             _gpuCamSrcVp.GetParent()?.RemoveChild(_gpuCamSrcVp);

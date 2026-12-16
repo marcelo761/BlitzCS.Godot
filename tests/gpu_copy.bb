@@ -97,6 +97,34 @@ Flip
 Expect ReadPixel(160, 120, TextureBuffer(firstCopy)) And $FFFFFF, $DC1414, "Earlier copy picked up a later frame"
 Expect ReadPixel(160, 120, TextureBuffer(secondCopy)) And $FFFFFF, $1414DC, "Later copy lost its source"
 
+; Render the last capture into its own center over a new camera background.
+HideEntity lightmapped
+ocam = CreateCamera()
+CameraRange ocam, 0.1, 10
+CameraZoom ocam, 0.1
+PositionEntity ocam, 0, 0, 10000
+CameraClsMode ocam, 0, 0
+quad = CreateMesh(ocam)
+surf = CreateSurface(quad)
+v0 = AddVertex(surf, -0.5, 0.375, 1, 0, 0)
+v1 = AddVertex(surf, 0.5, 0.375, 1, 1, 0)
+v2 = AddVertex(surf, 0.5, -0.375, 1, 1, 1)
+v3 = AddVertex(surf, -0.5, -0.375, 1, 0, 1)
+AddTriangle surf, v0, v1, v2
+AddTriangle surf, v0, v2, v3
+EntityFX quad, 1
+EntityTexture quad, firstCopy
+For frame = 1 To 3
+    CameraClsColor cam, 0, 60 * frame, 0
+    CameraProjMode cam, 1 : CameraProjMode ocam, 0 : RenderWorld
+    CameraProjMode cam, 0 : CameraProjMode ocam, 2 : RenderWorld
+    CopyRect 0, 0, 320, 240, 0, 0, BackBuffer(), TextureBuffer(firstCopy)
+    Flip
+Next
+Expect ReadPixel(160, 120, TextureBuffer(firstCopy)) And $FFFFFF, $DC1414, "Previous capture lost in feedback"
+Expect ReadPixel(220, 120, TextureBuffer(firstCopy)) And $FFFFFF, $007800, "Feedback sampled the wrong frame"
+Expect ReadPixel(10, 10, TextureBuffer(firstCopy)) And $FFFFFF, $00B400, "Current camera background lost"
+
 Print "Godot GPU copy checks passed"
 End
 

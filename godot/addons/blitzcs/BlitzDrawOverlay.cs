@@ -65,6 +65,7 @@ internal readonly struct BlitzDrawOp
     public readonly BlitzFontRecord? Font;
     public readonly BlitzPixelBuffer? Buffer;
     public readonly BlitzOverlayTriangles? Triangles;
+    public readonly Texture2D? TextureOverride;
 
     public int BlendMode => Kind == BlitzDrawOpKind.DrawTriangles && Triangles != null ? Triangles.BlendMode : 1;
 
@@ -75,7 +76,7 @@ internal readonly struct BlitzDrawOp
         string? text,
         BlitzFontRecord? font,
         BlitzPixelBuffer? buffer,
-        BlitzOverlayTriangles? triangles)
+        BlitzOverlayTriangles? triangles, Texture2D? textureOverride = null)
     {
         Kind = kind;
         A = a; B = b; C = c; D = d; E = e; F = f;
@@ -84,7 +85,11 @@ internal readonly struct BlitzDrawOp
         Font = font;
         Buffer = buffer;
         Triangles = triangles;
+        TextureOverride = textureOverride;
     }
+
+    public BlitzDrawOp SnapshotTexture(Texture2D texture) => new(
+        Kind, A, B, C, D, E, F, R, G, Bl, Text, Font, Buffer, Triangles, texture);
 
     public static BlitzDrawOp Clear(byte r, byte g, byte b) =>
         new(BlitzDrawOpKind.Clear, 0, 0, 0, 0, 0, 0, r, g, b, null, null, null, null);
@@ -198,7 +203,7 @@ public partial class BlitzDrawBatchNode : Node2D
                 case BlitzDrawOpKind.DrawImage:
                 {
                     if (op.Buffer == null) break;
-                    Texture2D tex = op.Buffer.GetMaskedTextureMain();
+                    Texture2D tex = op.TextureOverride ?? op.Buffer.GetMaskedTextureMain();
                     if (GodotObject.IsInstanceValid(tex))
                         DrawTexture(tex, new Vector2(op.A, op.B));
                     break;
@@ -206,7 +211,7 @@ public partial class BlitzDrawBatchNode : Node2D
                 case BlitzDrawOpKind.DrawBlock:
                 {
                     if (op.Buffer == null) break;
-                    Texture2D tex = op.Buffer.GetOpaqueTextureMain();
+                    Texture2D tex = op.TextureOverride ?? op.Buffer.GetOpaqueTextureMain();
                     if (GodotObject.IsInstanceValid(tex))
                         DrawTexture(tex, new Vector2(op.A, op.B));
                     break;
@@ -215,9 +220,9 @@ public partial class BlitzDrawBatchNode : Node2D
                 case BlitzDrawOpKind.DrawBlockRect:
                 {
                     if (op.Buffer == null || op.E <= 0 || op.F <= 0) break;
-                    Texture2D tex = op.Kind == BlitzDrawOpKind.DrawImageRect
+                    Texture2D tex = op.TextureOverride ?? (op.Kind == BlitzDrawOpKind.DrawImageRect
                         ? op.Buffer.GetMaskedTextureMain()
-                        : op.Buffer.GetOpaqueTextureMain();
+                        : op.Buffer.GetOpaqueTextureMain());
                     if (GodotObject.IsInstanceValid(tex))
                         DrawTextureRectRegion(tex, new Rect2(op.A, op.B, op.E, op.F), new Rect2(op.C, op.D, op.E, op.F));
                     break;
@@ -226,7 +231,7 @@ public partial class BlitzDrawBatchNode : Node2D
                 {
                     var tris = op.Triangles;
                     if (tris == null || tris.Points.Length < 3) break;
-                    Texture2D? tex = tris.Texture?.GetMaskedTextureMain();
+                    Texture2D? tex = op.TextureOverride ?? tris.Texture?.GetMaskedTextureMain();
                     for (int t = 0; t + 2 < tris.Points.Length; t += 3)
                     {
                         var pts = new[] { tris.Points[t], tris.Points[t + 1], tris.Points[t + 2] };
@@ -1543,8 +1548,28 @@ public static partial class Commands
         // A partial camera copy captures that camera's 3D only (as the CPU scratch path does);
         // other partial copies with pending 2D need the CPU path.
         if (partialViewport && !directCameraCopy) return false;
-        if (!directCameraCopy && pendingOverlay?.Any(op => op.Buffer == dstBuf || op.Triangles?.Texture == dstBuf) == true)
-            return false;
+        bool samplesDestination = !directCameraCopy &&
+            pendingOverlay?.Any(op => op.Buffer == dstBuf || op.Triangles?.Texture == dstBuf) == true;
+        bool rebindMaterials = !wasGpuActive;
+        if (samplesDestination)
+        {
+            // The blur pass combines the current 3D scene with the previous blur
+            // texture. Freeze that input and render into a different GPU target.
+            // A capture already submitted in this Flip may still need both slots.
+            if (!hasCamera || !wholeScreen || dstBuf.GpuSubmissionFlip == Game.Flips) return false;
+            var previousTexture = dstBuf.GetOpaqueTextureMain();
+            for (int i = 0; i < pendingOverlay!.Count; i++)
+            {
+                var op = pendingOverlay[i];
+                if (op.Buffer == dstBuf || op.Triangles?.Texture == dstBuf)
+                    pendingOverlay[i] = op.SnapshotTexture(previousTexture);
+            }
+            if (wasGpuActive)
+            {
+                dstBuf.SwapGpuBlitTarget();
+                rebindMaterials = dstBuf.GpuTextureUsedByMaterial;
+            }
+        }
         if (directCameraCopy)
         {
             // Direct 3D camera render into the destination texture's GPU SubViewport (e.g. 512x512 security cam).
@@ -1567,8 +1592,9 @@ public static partial class Commands
             dstBuf.OrderGpuPasses(pass.Viewport, _vp[_backIdx]!, pass);
         }
 
+        dstBuf.GpuSubmissionFlip = Game.Flips;
         if (wholeScreen) dstBuf.ScreenCopy = region;
-        if (!wasGpuActive && dstBuf.GpuBackingActive)
+        if (rebindMaterials && dstBuf.GpuBackingActive)
             MarkMeshesUsingBufferDirtyMain(dstBuf);
 
         Game.ProfCopyRectMs += System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
