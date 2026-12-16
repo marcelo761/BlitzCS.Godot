@@ -57,6 +57,20 @@ public static partial class Commands
             Player = player;
             NativeSampleRate = nativeSampleRate;
             PanBus = panBus;
+            Poll = PollMain;
+        }
+
+        // Only one BASIC request can be in flight. Reuse the callback,
+        // but always read the player's current state on the main thread.
+        public Action Poll { get; }
+        public int Playing { get; private set; }
+
+        private void PollMain()
+        {
+            Playing = 0;
+            if (!_audioChannels.TryGetValue(Id, out var current) || !ReferenceEquals(current, this)) return;
+            if (_AudioChannelAlive(this)) Playing = 1;
+            else _AudioReleaseChannel(Id);
         }
 
         public int Id { get; }
@@ -377,16 +391,9 @@ public static partial class Commands
 
     public static int ChannelPlaying(int channel)
     {
-        if (!_audioChannels.ContainsKey(channel)) return 0;
-
-        return Call(() =>
-        {
-            if (!_audioChannels.TryGetValue(channel, out var ch)) return 0;
-            if (_AudioChannelAlive(ch)) return 1;
-
-            _AudioReleaseChannel(channel);
-            return 0;
-        });
+        if (!_audioChannels.TryGetValue(channel, out var ch)) return 0;
+        Run(ch.Poll);
+        return ch.Playing;
     }
 
     internal static bool PrepareAudioShutdown()
