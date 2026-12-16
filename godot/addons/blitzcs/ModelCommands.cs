@@ -138,7 +138,7 @@ public static partial class Commands
         internal B3dAnimationPlayback Playback { get; } = playback;
         private readonly B3dPose pose = new(model);
         private readonly Dictionary<B3dNode, B3dSkinningBuffer> skins = [];
-        private readonly Dictionary<B3dNode, (B3dVector3[] Pos, B3dVector3[] Norm, BlitzVertex[] Verts)> scratch = [];
+        private readonly Dictionary<B3dNode, (B3dVector3[] Pos, B3dVector3[] Norm, ModelVertices Verts)> scratch = [];
         private float lastTime = float.NaN;
         private int lastSeq = -1;
         public ModelPlayer Copy() => new(model, materials, Playback.Copy());
@@ -163,10 +163,16 @@ public static partial class Commands
                     skins.Add(node.Source, skin = new B3dSkinningBuffer(pose, node.Source));
                 var initialize = !scratch.TryGetValue(node.Source, out var buf) || buf.Pos.Length != count;
                 if (initialize)
-                    scratch[node.Source] = buf = (new B3dVector3[count], new B3dVector3[count], new BlitzVertex[count]);
+                    scratch[node.Source] = buf = (new B3dVector3[count], new B3dVector3[count], new ModelVertices(count));
+                else if (buf.Verts.HasSnapshot)
+                {
+                    // A copy must keep this pose when the source advances.
+                    scratch[node.Source] = buf = (buf.Pos, buf.Norm, new ModelVertices(count));
+                    initialize = true;
+                }
                 var positions = buf.Pos;
                 var normals = buf.Norm;
-                var verts = buf.Verts;
+                var verts = CollectionsMarshal.AsSpan(buf.Verts.Values);
                 skin.DeformInto(pose, positions, normals);
 
                 for (int i = 0; i < count; i++)
@@ -199,7 +205,6 @@ public static partial class Commands
                         int brushId = group.BrushId >= 0 ? group.BrushId : source.BrushId;
                         var mat = brushId >= 0 && brushId < materials.Length ? materials[brushId].Copy() : new BlitzMaterial();
                         surf = CreateSurfaceCore(rec, mat);
-                        surf.EditVertices().AddRange(verts);
                         foreach (var tri in group.Triangles)
                         {
                             surf.EditIndices().Add(tri.A);
@@ -211,16 +216,8 @@ public static partial class Commands
                     {
                         if (surfaceCursor >= rec.Surfaces.Count) break;
                         surf = rec.Surfaces[surfaceCursor];
-                        if (surf.Vertices.Count == count)
-                        {
-                            verts.AsSpan().CopyTo(CollectionsMarshal.AsSpan(surf.EditVertices()));
-                        }
-                        else
-                        {
-                            surf.EditVertices().Clear();
-                            surf.EditVertices().AddRange(verts);
-                        }
                     }
+                    surf.UseModelVertices(buf.Verts);
                     surfaceCursor++;
                     surf.Dirty = true;
                 }

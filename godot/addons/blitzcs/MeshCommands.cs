@@ -25,6 +25,20 @@ internal struct BlitzVertex
     }
 }
 
+// All material groups of a model node use the same vertex numbering.
+// The player owns this list until a copied entity takes a snapshot.
+internal sealed class ModelVertices
+{
+    internal readonly List<BlitzVertex> Values;
+    internal bool HasSnapshot;
+
+    internal ModelVertices(int count)
+    {
+        Values = new List<BlitzVertex>(count);
+        CollectionsMarshal.SetCount(Values, count);
+    }
+}
+
 internal sealed class BlitzSurface
 {
     public int Handle { get; }
@@ -32,13 +46,24 @@ internal sealed class BlitzSurface
     private List<BlitzVertex> vertices = [];
     private List<int> indices = [];
     private bool sharedVertices, sharedIndices;
+    private ModelVertices? modelVertices;
 
     public IReadOnlyList<BlitzVertex> Vertices => vertices;
     public IReadOnlyList<int> Indices => indices;
     public ReadOnlySpan<BlitzVertex> VertexSpan => CollectionsMarshal.AsSpan(vertices);
 
+    internal void UseModelVertices(ModelVertices pose)
+    {
+        modelVertices = pose;
+        vertices = pose.Values;
+        // BASIC edits always detach, even for a node with just one group.
+        sharedVertices = true;
+    }
+
     public void ShareGeometryFrom(BlitzSurface source)
     {
+        if (source.modelVertices is { } pose) pose.HasSnapshot = true;
+        modelVertices = null;
         vertices = source.vertices;
         indices = source.indices;
         sharedVertices = source.sharedVertices = true;
@@ -49,6 +74,7 @@ internal sealed class BlitzSurface
     {
         if (sharedVertices)
         {
+            modelVertices = null;
             vertices = new List<BlitzVertex>(vertices);
             sharedVertices = false;
         }
