@@ -37,9 +37,21 @@ internal sealed class BlitzCameraState
 
 public static partial class Commands
 {
-    private sealed class NodeSyncState(Node3D node)
+    // Godot updates sibling order when a child leaves the tree. Bound that
+    // work in large worlds while keeping the usual paths for small scenes.
+    // BASIC parenting and world transforms are still owned by SceneGraph.
+    private const int EntitiesPerGroup = 256;
+    private sealed class EntityGroup
+    {
+        public readonly Node3D Root = new();
+        public int Live;
+    }
+    private static readonly List<EntityGroup> EntityGroups = [];
+
+    private sealed class NodeSyncState(Node3D node, EntityGroup? group)
     {
         public readonly Node3D Node = node;
+        public readonly EntityGroup? Group = group;
         public readonly bool IsPivot = node.GetType() == typeof(Node3D);
         public bool Initialized;
         public bool Removed;
@@ -197,6 +209,8 @@ public static partial class Commands
             node.GetParent()?.RemoveChild(node);
             node.QueueFree();
         }
+        foreach (var group in EntityGroups) group.Root.QueueFree();
+        EntityGroups.Clear();
         foreach (var pass in GpuCopyPasses)
         {
             pass.Camera.Current = false;
@@ -241,10 +255,23 @@ public static partial class Commands
     {
         node.Name = $"Blitz_{id}";
         node.SetMeta("blitz_entity", id);
-        Host.AddChild(node);
+        EntityGroup? group = null;
+        if (Nodes.Count >= EntitiesPerGroup || EntityGroups.Count != 0)
+        {
+            if (EntityGroups.Count == 0 || EntityGroups[^1].Live == EntitiesPerGroup)
+            {
+                group = new EntityGroup();
+                group.Root.Name = $"BlitzGroup_{id}";
+                Host.AddChild(group.Root);
+                EntityGroups.Add(group);
+            }
+            else group = EntityGroups[^1];
+            group.Live++;
+        }
+        (group?.Root ?? Host).AddChild(node);
         Nodes.Add(id, node);
         node.Visible = false;
-        NodeSync[id] = new NodeSyncState(node);
+        NodeSync[id] = new NodeSyncState(node, group);
         if (node is Camera3D) Cameras[id] = new BlitzCameraState();
         return id;
     }
@@ -350,7 +377,15 @@ public static partial class Commands
         foreach (var id in ids)
         {
             if (Nodes.Remove(id, out var node)) node.QueueFree();
-            if (NodeSync.Remove(id, out var removed)) removed.Removed = true;
+            if (NodeSync.Remove(id, out var removed))
+            {
+                removed.Removed = true;
+                if (removed.Group is { } group && --group.Live == 0)
+                {
+                    EntityGroups.Remove(group);
+                    group.Root.QueueFree();
+                }
+            }
             Cameras.Remove(id);
             if (Meshes.Remove(id, out var mesh))
             {
