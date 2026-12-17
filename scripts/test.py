@@ -2,6 +2,7 @@
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,26 @@ def check(command, cwd, expected, *, env=None, timeout=75, strict=True):
     if expected:
         print(expected, flush=True)
     return output
+
+
+def write_avi(path, width, height, frames):
+    """Write an uncompressed 24-bit AVI at 4 frames per second, without needing ffmpeg."""
+    def chunk(tag, data):
+        return tag + struct.pack("<I", len(data)) + data + (b"\0" if len(data) % 2 else b"")
+
+    def listing(kind, *chunks):
+        return chunk(b"LIST", kind + b"".join(chunks))
+
+    row = (width * 3 + 3) & ~3
+    size = row * height
+    avih = struct.pack("<10I4I", 250000, size * 4, 0, 0x10, frames, 0, 1, size, width, height, 0, 0, 0, 0)
+    strh = b"vids" + b"DIB " + struct.pack("<IHHIIIIIIIIhhhh", 0, 0, 0, 0, 1, 4, 0, frames, size, 0xFFFFFFFF, 0,
+                                           0, 0, width, height)
+    strf = struct.pack("<IiiHHIIiiII", 40, width, height, 1, 24, 0, size, 0, 0, 0, 0)
+    pixels = bytes([0, 0, 255] * width + [0] * (row - width * 3)) * height
+    movi = listing(b"movi", *(chunk(b"00db", pixels) for _ in range(frames)))
+    header = listing(b"hdrl", chunk(b"avih", avih), listing(b"strl", chunk(b"strh", strh), chunk(b"strf", strf)))
+    Path(path).write_bytes(chunk(b"RIFF", b"AVI " + header + movi))
 
 
 def write_local_nuget(godot, *directories):
@@ -155,6 +176,12 @@ def verify(godot, sandbox):
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=red:s=16x12:r=4",
                         "-t", "5", "-c:v", "rawvideo", "-pix_fmt", "bgr24", game / "movie.avi"], check=True)
         smoke("Godot movie checks passed", "--", f"--blitz-main={game / 'movie.bb'}")
+    # BlitzMovie must open a movie without ffmpeg too: the picture stays black and the game goes on.
+    write_avi(game / "blitzmovie.avi", 16, 12, frames=8)
+    log = check([godot, "--headless", "--max-fps", "120", "--", f"--blitz-main={game / 'blitzmovie.bb'}"],
+                project, "Godot BlitzMovie checks passed", env=godot_env, strict=False)
+    if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+        assert "need ffmpeg and ffprobe" in log, log
 
     if os.getenv("BLITZ_TEST_GPU") == "1":
         verify_gpu(godot, project, sandbox, game, godot_env)

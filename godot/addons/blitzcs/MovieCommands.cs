@@ -15,6 +15,7 @@ public static partial class Commands
         private readonly string _path;
         private readonly double _ticksPerFrame;
         private Process? _decoder;
+        private bool _decoderMissing;
         private int _frame = -1;
         private bool _playing;
         public bool Playing => _playing;
@@ -45,8 +46,24 @@ public static partial class Commands
             _path = fullPath;
             if (!File.Exists(fullPath)) throw new FileNotFoundException("Movie not found.", fullPath);
 
-            using var probe = StartTool("ffprobe", "-v", "error", "-select_streams", "v:0",
-                "-show_entries", "stream=width,height,avg_frame_rate", "-of", "json", fullPath);
+            Process probe;
+            try
+            {
+                probe = StartTool("ffprobe", "-v", "error", "-select_streams", "v:0",
+                    "-show_entries", "stream=width,height,avg_frame_rate", "-of", "json", fullPath);
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                // Without ffprobe, an AVI still reports its size, so a game that sizes an image from
+                // the movie keeps running. The picture stays black because ffmpeg decodes it.
+                (Width, Height, _ticksPerFrame) = ReadAviHeader(fullPath)
+                    ?? throw new IOException($"BlitzCS movies need ffmpeg and ffprobe on PATH to open {fullPath}.");
+                WarnMissingDecoder(fullPath);
+                _decoderMissing = true;
+                RgbaFrame = new byte[checked(Width * Height * 4)];
+                return;
+            }
+            using var _ = probe;
             string jsonText = probe.StandardOutput.ReadToEnd();
             probe.WaitForExit();
             if (probe.ExitCode != 0) throw new IOException($"ffprobe failed for {fullPath}.");
@@ -100,8 +117,18 @@ public static partial class Commands
 
         private bool DecodeTo(int target)
         {
-            _decoder ??= StartTool("ffmpeg", "-nostdin", "-loglevel", "error", "-threads", "2",
-                "-i", _path, "-an", "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1");
+            if (_decoderMissing) return false;
+            try
+            {
+                _decoder ??= StartTool("ffmpeg", "-nostdin", "-loglevel", "error", "-threads", "2",
+                    "-i", _path, "-an", "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1");
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                WarnMissingDecoder(_path);
+                _decoderMissing = true;
+                return false;
+            }
             try
             {
                 while (_frame < target)
@@ -144,6 +171,34 @@ public static partial class Commands
         }
 
         private static long NowTicks() => Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp()).Ticks;
+
+        private static bool _warnedMissingDecoder;
+
+        private static void WarnMissingDecoder(string path)
+        {
+            if (_warnedMissingDecoder) return;
+            _warnedMissingDecoder = true;
+            Godot.GD.PushWarning($"BlitzCS movies need ffmpeg and ffprobe on PATH. {Path.GetFileName(path)} and later movies play without a picture.");
+        }
+
+        /// <summary>Reads the frame size and rate from the main header of a RIFF AVI file.</summary>
+        private static (int Width, int Height, double TicksPerFrame)? ReadAviHeader(string path)
+        {
+            using var stream = File.OpenRead(path);
+            var header = new byte[Math.Min(stream.Length, 64 * 1024)];
+            stream.ReadExactly(header);
+            if (header.Length < 12 || !header.AsSpan(0, 4).SequenceEqual("RIFF"u8) || !header.AsSpan(8, 4).SequenceEqual("AVI "u8))
+                return null;
+            int avih = header.AsSpan().IndexOf("avih"u8);
+            if (avih < 0 || avih + 8 + 40 > header.Length) return null;
+            var data = header.AsSpan(avih + 8);
+            uint microsecondsPerFrame = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(data);
+            int width = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(data[32..]);
+            int height = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(data[36..]);
+            if (width is <= 0 or > 8192 || height is <= 0 or > 8192) return null;
+            double ticks = microsecondsPerFrame > 0 ? microsecondsPerFrame * 10.0 : 1e7 / 30.0;
+            return (width, height, ticks);
+        }
 
         public void Dispose() => StopDecoder();
     }
