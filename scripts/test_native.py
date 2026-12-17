@@ -18,10 +18,11 @@ from zipfile import ZipFile
 import build
 
 FIXTURES = build.ROOT / "tests/native"
-# Errors the fixtures cause on purpose: a runtime error and a runaway loop.
+# Errors the fixtures cause on purpose: a runtime error, a runaway loop and a program-only command.
 EXPECTED_ERRORS = (
     re.compile(r"^ERROR: BlitzBehaviour /root/Behaviour/Bad: .*bad_runtime\.bb\(3\)"),
     re.compile(r"^ERROR: BlitzBehaviour /root/Behaviour/Loop: A BASIC loop ran for more than 5 seconds"),
+    re.compile(r"^ERROR: BlitzBehaviour /root/Behaviour/Program: .*program_only\.bb\(2,"),
 )
 
 
@@ -90,7 +91,7 @@ def verify(godot, sandbox):
     # Linux reads the XDG directories; Windows reads APPDATA and LOCALAPPDATA.
     env = os.environ | {name: str(sandbox / "xdg" / name) for name in
                         ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "APPDATA", "LOCALAPPDATA")}
-    for name in ("spin.bb", "bad_runtime.bb", "loop.bb", "broken.bb", "Behaviour.tscn", "NativeChecks.cs"):
+    for name in ("spin.bb", "bad_runtime.bb", "loop.bb", "program_only.bb", "broken.bb", "Behaviour.tscn", "NativeChecks.cs"):
         shutil.copy(FIXTURES / name, project / name)
     shutil.copytree(FIXTURES / "legacy_game", project / "legacy_game")
     (project / "blitzcs.cfg").write_text('[game]\n\nsource="res://legacy_game/main.bb"\n', encoding="utf-8")

@@ -1,10 +1,11 @@
-[gd_scene load_steps=7 format=3]
+[gd_scene load_steps=8 format=3]
 
 [ext_resource type="Script" path="res://NativeChecks.cs" id="1"]
 [ext_resource type="Script" path="res://addons/blitzcs/BlitzBehaviour.cs" id="2"]
 [ext_resource type="Script" path="res://spin.bb" id="3"]
 [ext_resource type="Script" path="res://bad_runtime.bb" id="4"]
 [ext_resource type="Script" path="res://loop.bb" id="5"]
+[ext_resource type="Script" path="res://program_only.bb" id="6"]
 
 [sub_resource type="BoxMesh" id="BoxMesh_1"]
 
@@ -28,3 +29,7 @@ Source = ExtResource("4")
 [node name="Loop" type="Node" parent="."]
 script = ExtResource("2")
 Source = ExtResource("5")
+
+[node name="Program" type="Node" parent="."]
+script = ExtResource("2")
+Source = ExtResource("6")

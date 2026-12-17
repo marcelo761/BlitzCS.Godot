@@ -14,14 +14,14 @@ public partial class NativeChecks : Node3D
     public override void _EnterTree()
     {
         // Behaviours start in their own _Ready, before this parent's _Ready.
-        foreach (var name in new[] { "Cube/Spin", "Bad", "Loop" })
+        foreach (var name in new[] { "Cube/Spin", "Bad", "Loop", "Program" })
             GetNode<BlitzBehaviour>(name).Failed += message => failed[name] = message;
     }
 
     public override void _Process(double delta)
     {
         if (++frames != 30) return;
-        Expect(failed.Count == 2 && !failed.ContainsKey("Cube/Spin"), $"exactly Bad and Loop fail, got {string.Join("; ", failed)}");
+        Expect(failed.Count == 3 && !failed.ContainsKey("Cube/Spin"), $"exactly Bad, Loop and Program fail, got {string.Join("; ", failed)}");
 
         var cube = GetNode<MeshInstance3D>("Cube");
         Expect(cube.Position.IsEqualApprox(new Vector3(1, 2, -3)), $"PositionEntity 1,2,3 maps to (1,2,-3), got {cube.Position}");
@@ -31,6 +31,8 @@ public partial class NativeChecks : Node3D
         Expect(GetNode<Node3D>("Marker").Position.IsEqualApprox(new Vector3(4, 5, 6)), "SetNodeProperty position");
         Expect(failed.GetValueOrDefault("Bad", "").Contains("bad_runtime.bb(3)"), $"runtime error names the BASIC line, got {failed.GetValueOrDefault("Bad")}");
         Expect(failed.GetValueOrDefault("Loop", "").Contains("5 seconds"), $"watchdog stops a runaway loop, got {failed.GetValueOrDefault("Loop")}");
+        Expect(failed.GetValueOrDefault("Program", "").Contains("Create BlitzCS Scene"),
+            $"a whole-program command points to Create BlitzCS Scene, got {failed.GetValueOrDefault("Program")}");
         CompareWithBlitz3D();
 
         var result = failures.Count == 0 ? "Native behaviour checks passed" : "Native behaviour checks FAILED\n" + string.Join("\n", failures);

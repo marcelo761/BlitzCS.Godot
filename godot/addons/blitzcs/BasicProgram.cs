@@ -111,7 +111,24 @@ internal static class BasicProgram
         var host = AssemblyLoadContext.GetLoadContext(typeof(Commands).Assembly)!;
         metadata.Resolving += (_, name) => host.LoadFromAssemblyName(name);
         try { return Emit(source, path, Registry(metadata, directory, BehaviourProviders), out _, out _, lineInfo: true); }
+        catch (BasicDiagnosticException error) when (ProgramOnlyCommand(error, metadata, directory) is { } name)
+        {
+            throw new BasicDiagnosticException(error.SourcePath, error.Line, error.Column,
+                $"'{name}' runs only in a whole Blitz3D program, not in a scene behaviour. To run a program, "
+                + "right-click its main .bb file in the FileSystem dock and choose Create BlitzCS Scene.");
+        }
         finally { metadata.Unload(); }
+    }
+
+    // The compiler reports a command it does not know without naming the provider. Name the case
+    // where the behaviour calls a legacy command that whole programs have, such as FileSize.
+    private static string? ProgramOnlyCommand(BasicDiagnosticException error, AssemblyLoadContext metadata, string directory)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(error.Message, @"Unknown BASIC function or external symbol '([^']+)'\.$");
+        if (!match.Success) return null;
+        string name = match.Groups[1].Value;
+        return Registry(metadata, directory).Functions.Any(f => string.Equals(f.Name, name, StringComparison.OrdinalIgnoreCase))
+            ? name : null;
     }
 
     /// <summary>Checks a whole legacy program exactly as Import and Run compile it, without building an assembly.</summary>
