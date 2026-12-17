@@ -90,15 +90,18 @@ def verify(godot, sandbox):
     # Linux reads the XDG directories; Windows reads APPDATA and LOCALAPPDATA.
     env = os.environ | {name: str(sandbox / "xdg" / name) for name in
                         ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "APPDATA", "LOCALAPPDATA")}
-    # Open the project once after installing the addon, as a user does. This builds the global
-    # class cache, which registers the .bb loader on every later start.
-    run(godot, project, env, "BlitzCS editor plugin ready", "--editor", "--quit-after", "300", timeout=180)
     for name in ("spin.bb", "bad_runtime.bb", "loop.bb", "broken.bb", "Behaviour.tscn", "NativeChecks.cs"):
         shutil.copy(FIXTURES / name, project / name)
     shutil.copytree(FIXTURES / "legacy_game", project / "legacy_game")
     (project / "blitzcs.cfg").write_text('[game]\n\nsource="res://legacy_game/main.bb"\n', encoding="utf-8")
     (project / "legacy.bb").write_bytes(b"; caf\xe9 in Latin-1\r\nFunction OnReady()\r\nEnd Function\r\n")
     subprocess.run(["dotnet", "build", "--nologo", "-v", "q"], cwd=project, check=True)
+    # The first editor start has no global class cache yet: the editor registers the .bb loader
+    # only after it updates global classes. Opening a scene with .bb sources in that session must
+    # still work, as it does for a user who installs the addon and opens their scene right away.
+    assert not (project / ".godot/global_script_class_cache.cfg").exists()
+    run(godot, project, env, "BlitzCS editor plugin ready", "--editor", "res://Behaviour.tscn",
+        "--quit-after", "300", timeout=180)
     run(godot, project, env, "BlitzCS editor plugin ready", "--editor", "--quit-after", "300", timeout=180)
     config = (project / "project.godot").read_text(encoding="utf-8")
     (project / "project.godot").write_text(config.replace(

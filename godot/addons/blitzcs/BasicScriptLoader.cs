@@ -6,8 +6,10 @@ namespace BlitzCS.GodotHost;
 
 /// <summary>Loads <c>.bb</c> files as <see cref="BasicScript"/> resources.</summary>
 /// <remarks>As a global class, Godot registers this loader at startup in the editor and in a
-/// running game, before the main scene resolves its resources.</remarks>
-[GlobalClass]
+/// running game, before the main scene resolves its resources. It is a tool class because the
+/// editor also registers it again after updating global classes, such as when the addon's first
+/// build creates them; without it that instance would be a placeholder that loads nothing.</remarks>
+[GlobalClass, Tool]
 public partial class BasicScriptLoader : ResourceFormatLoader
 {
     public override string[] _GetRecognizedExtensions() => ["bb"];

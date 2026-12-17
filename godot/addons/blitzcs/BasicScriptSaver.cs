@@ -5,7 +5,7 @@ using Godot;
 namespace BlitzCS.GodotHost;
 
 /// <summary>Saves <see cref="BasicScript"/> resources back to <c>.bb</c> text.</summary>
-[GlobalClass]
+[GlobalClass, Tool]
 public partial class BasicScriptSaver : ResourceFormatSaver
 {
     public override string[] _GetRecognizedExtensions(Resource resource) => resource is BasicScript ? ["bb"] : [];
