@@ -16,6 +16,10 @@ To host BASIC inside your own scene, attach `BlitzGame.cs` to a Node3D or instan
 
 ## Edit BASIC in the Godot editor
 
+To run a BASIC entry point from the editor, put the program and its dependencies inside the project. Right-click the main file in the FileSystem dock and choose **Create BlitzCS Scene**. This opens a separate, editable scene that runs with **F6**. You can also set that scene as your project's main scene for **F5**. The generated BlitzGame scene uses the original program path, so changes to BASIC source are picked up on the next run. Exporting still uses the baked BlitzData program described below.
+
+Copy a B3D model into the project with its textures next to it. Godot imports the model as a scene you can drag into another scene. The importer saves the model's initial pose as static meshes and uses the primary brush texture. Reimport the B3D after changing its textures. Use the legacy LoadAnimMesh command in BASIC for Blitz3D animation and layered materials.
+
 With the plugin enabled, `.bb` files are a BlitzBasic script language. The FileSystem dock lists them as scripts, and the Script workspace opens, checks and saves them. Saving keeps Latin-1 text and CRLF line endings. Errors appear on their BASIC line, and the member list shows the file's functions.
 
 The editor checks a file according to its role:
@@ -98,7 +102,7 @@ These rough engineering estimates reflect the features implemented, tests run an
 - **Script workspace:** `.bb` files open, validate and save with their BASIC line numbers. There is no code completion, symbol lookup, debugger or formatter. Checking SCP: Containment Breach as a whole program takes about 0.6 seconds each time the editor checks a file.
 - **Behaviours:** a behaviour has math, string and 17 node commands. A `.bb` file cannot be a node's own script without GDExtension.
 - **Windows:** `scripts/test.py` (with `BLITZ_TEST_GPU=1` and `BLITZ_TEST_EXPORT=1`) and `scripts/test_native.py` pass on Windows 11 Pro x64 (Radeon RX 6600, Vulkan, Smart App Control enabled). SCP: Containment Breach was verified in launcher mode (90 flips) and as an exported Windows Desktop build (`SCPCB.exe` + `SDL3.dll` 3.4.18 & `sndfile.dll` 1.2.2 in `data_BlitzHost_windows_x86_64/`) through main menu, New Game, level generation, 3D gameplay, pause, and clean return to menu. Editor-run `FSOUND_*` awaits updating `external/BlitzCS` to the newer `NativeAudioImportResolver` fallback, `ffmpeg`/`ffprobe` movie decoding and physical controllers remain untested on Windows, and speaker output used SDL's `dummy` audio driver in automated tests.
-- **Distribution:** [v0.1.1](https://github.com/marcelo761/BlitzCS.Godot/releases/tag/v0.1.1) includes `BlitzCS-Addon.zip` and `BlitzCS-Godot.zip`. The [CI workflow](.github/workflows/ci.yml) tests both packages and the native editor integration on Windows and Ubuntu.
+- **Distribution:** [v0.2.0](https://github.com/marcelo761/BlitzCS.Godot/releases/tag/v0.2.0) includes `BlitzCS-Addon.zip` and `BlitzCS-Godot.zip`. The [CI workflow](.github/workflows/ci.yml) tests both packages and the native editor integration on Windows and Ubuntu.
 
 ## Compatibility limits
 

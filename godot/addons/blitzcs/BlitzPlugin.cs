@@ -15,6 +15,8 @@ public partial class BlitzPlugin : EditorPlugin
     private FileDialog dialog = null!;
     private AcceptDialog message = null!;
     private BasicScriptLanguage? language;
+    private BasicSceneMenu? sceneMenu;
+    private B3dSceneImporter? modelImporter;
 
     public override void _EnterTree()
     {
@@ -49,6 +51,10 @@ public partial class BlitzPlugin : EditorPlugin
         AddToolMenuItem(Menu, Callable.From(() => dialog.PopupCenteredRatio(0.7f)));
         AddToolMenuItem(RunMenu, Callable.From(() => EditorInterface.Singleton.PlayCustomScene(Scene)));
         AddToolMenuItem(BakeMenu, Callable.From(ChooseExportFolder));
+        sceneMenu = new BasicSceneMenu();
+        AddContextMenuPlugin(EditorContextMenuPlugin.ContextMenuSlot.Filesystem, sceneMenu);
+        modelImporter = new B3dSceneImporter();
+        AddImportPlugin(modelImporter);
         GD.Print("BlitzCS editor plugin ready");
     }
 
@@ -87,6 +93,18 @@ public partial class BlitzPlugin : EditorPlugin
 
     public override void _ExitTree()
     {
+        if (sceneMenu is { } menu)
+        {
+            RemoveContextMenuPlugin(menu);
+            menu.Dispose();
+            sceneMenu = null;
+        }
+        if (modelImporter is { } importer)
+        {
+            RemoveImportPlugin(importer);
+            importer.Dispose();
+            modelImporter = null;
+        }
         RemoveToolMenuItem(Menu);
         RemoveToolMenuItem(RunMenu);
         RemoveToolMenuItem(BakeMenu);

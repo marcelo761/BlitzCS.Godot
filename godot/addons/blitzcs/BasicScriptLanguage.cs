@@ -33,7 +33,9 @@ public partial class BasicScriptLanguage : ScriptLanguageExtension
     public override string _GetName() => LanguageName;
     public override string _GetType() => nameof(BasicScript);
     public override string _GetExtension() => "bb";
+#if !GODOT4_8_OR_GREATER
     public override string[] _GetRecognizedExtensions() => ["bb"];
+#endif
     public override void _Init() { }
     public override void _Finish() { }
 
